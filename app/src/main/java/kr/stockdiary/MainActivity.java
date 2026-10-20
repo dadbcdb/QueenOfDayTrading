@@ -22,7 +22,9 @@ public class MainActivity extends Activity {
     private final int BG=Color.rgb(16,24,32), PANEL=Color.rgb(27,38,48), TEXT=Color.rgb(238,244,248), MUTED=Color.rgb(161,176,189), GREEN=Color.rgb(122,226,182), RED=Color.rgb(255,145,145);
     private LinearLayout root,content,nav;
     private DiaryDb db; private Secrets secrets;
-    private String scope="unlinked",from=LocalDate.now(ZoneId.of("Asia/Seoul")).minusDays(30).format(DateTimeFormatter.BASIC_ISO_DATE),to=LocalDate.now(ZoneId.of("Asia/Seoul")).format(DateTimeFormatter.BASIC_ISO_DATE);
+    private static final String[] PERIODS={"1d","3d","7d","15d","30d","1y","2y","3y","5y"};
+    private static final String[] PERIOD_LABELS={"오늘","최근 3일","최근 7일","최근 15일","최근 30일","최근 1년","최근 2년","최근 3년","최근 5년"};
+    private String scope="unlinked",period="30d",from,to;
     private int tab=0; private boolean busy=false; private boolean mock=false;
     private KiwoomApi activeApi; private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private String notice="",step="",exportData,chartCode="",cursorFill="";
@@ -46,7 +48,8 @@ public class MainActivity extends Activity {
         super.onCreate(state); getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         db=new DiaryDb(this); secrets=new Secrets(this);
         scope=getPreferences(0).getString("scope","unlinked"); mock=getPreferences(0).getBoolean("mock",false);
-        from=getPreferences(0).getString("from",from); to=getPreferences(0).getString("to",to);
+        // 기간만 저장하고 날짜는 열 때마다 오늘 기준으로 다시 계산한다.
+        period=getPreferences(0).getString("period",period); if(!Arrays.asList(PERIODS).contains(period)) period="30d"; applyPeriod();
         chartCode=getPreferences(0).getString("chartCode","");
         quoteMarket=QuoteMarket.saved(getPreferences(0).getString("quoteMarket","KRX"));
         if(state!=null) { tab=state.getInt("tab",0); chartCode=state.getString("chartCode",chartCode); cursorFill=state.getString("cursorFill",""); }
@@ -59,6 +62,11 @@ public class MainActivity extends Activity {
         setContentView(image);
         Runnable next=()->{ if(!isFinishing() && !isDestroyed() && root==null) render(); };
         image.setOnClickListener(v->next.run()); image.postDelayed(next,2000);
+    }
+    /** 계좌 설정 탭으로 들어올 때마다 조회 기간을 오늘 기준으로 다시 계산한다(자정을 넘긴 경우). */
+    private void openTab(int next) {
+        if(next==4) applyPeriod();
+        tab=next; render();
     }
     @Override protected void onSaveInstanceState(Bundle b) { super.onSaveInstanceState(b); b.putInt("tab",tab); b.putString("chartCode",chartCode); b.putString("cursorFill",cursorFill); }
     @Override protected void onResume() { super.onResume();quoteVisible=true;if(visibleQuoteChart!=null)quoteHandler.post(quoteTick); }
@@ -116,7 +124,7 @@ public class MainActivity extends Activity {
         catch(Exception e) { content.addView(text("저장된 데이터를 읽지 못했습니다. 앱을 다시 실행해 주세요.",14,RED)); }
         nav=new LinearLayout(this); nav.setPadding(dp(9),dp(wide?2:8),dp(9),dp(wide?2:8)); nav.setBackgroundColor(PANEL);
         String[] labels={"요약","매매 짝","거래 내역","매매일지","계좌 설정"};
-        for(int i=0;i<labels.length;i++) { final int next=i; TextView item=text(labels[i],12,i==tab?GREEN:MUTED); item.setGravity(Gravity.CENTER); item.setTypeface(null,Typeface.BOLD); item.setPadding(0,dp(wide?7:14),0,dp(wide?7:14)); nav.addView(item,new LinearLayout.LayoutParams(0,-2,1)); item.setOnClickListener(v->{tab=next;notice="";render();}); }
+        for(int i=0;i<labels.length;i++) { final int next=i; TextView item=text(labels[i],12,i==tab?GREEN:MUTED); item.setGravity(Gravity.CENTER); item.setTypeface(null,Typeface.BOLD); item.setPadding(0,dp(wide?7:14),0,dp(wide?7:14)); nav.addView(item,new LinearLayout.LayoutParams(0,-2,1)); item.setOnClickListener(v->{notice="";openTab(next);}); }
         root.addView(nav); root.requestApplyInsets();
     }
     private void overview() throws Exception {
@@ -124,7 +132,7 @@ public class MainActivity extends Activity {
         JSONObject meta=db.meta(scope);
         if(meta==null) {
             LinearLayout c=card(content); c.addView(text("첫 기록을 시작하세요",20,TEXT)); c.addView(text("계좌를 연결한 뒤 조회 기간을 선택하면 거래 내역과 손익이 이 기기에 저장됩니다.",14,MUTED));
-            button(c,"키움 계좌 연결",()->{tab=4;render();},true); button(c,"샘플로 둘러보기",this::demo,false); return;
+            button(c,"키움 계좌 연결",()->openTab(4),true); button(c,"샘플로 둘러보기",this::demo,false); return;
         }
         List<JSONObject> profits=db.rows("profits",scope); BigDecimal total=BigDecimal.ZERO,fees=BigDecimal.ZERO,taxes=BigDecimal.ZERO;
         TreeMap<String,BigDecimal> months=new TreeMap<>(Collections.reverseOrder());
@@ -152,7 +160,7 @@ public class MainActivity extends Activity {
         content.addView(text("확정 저장 기간: "+(saved.length()==0?"없음":saved),12,MUTED));
         content.addView(text("저장 시각: "+java.time.Instant.ofEpochMilli(meta.getLong("synced")).atZone(ZoneId.of("Asia/Seoul")).format(DateTimeFormatter.ofPattern("yyyy.MM.dd HH:mm")),12,MUTED));
         content.addView(text("월별 합계는 가져온 날짜만 포함합니다. 기간을 넓혀 동기화하면 기록이 추가됩니다. 보유 종목 평가는 실시간 시세가 아닙니다.",12,MUTED));
-        button(content,"거래 내역 동기화",()->{tab=4;render();},true);
+        button(content,"거래 내역 동기화",()->openTab(4),true);
     }
     private void trades() throws Exception {
         content.addView(heading("거래 내역")); content.addView(text("거래를 눌러 매매 이유와 복기를 남기세요.",13,MUTED));
@@ -196,7 +204,7 @@ public class MainActivity extends Activity {
         Map<String,String> names=new LinkedHashMap<>(); for(Pairing.Fill f:r.fills) names.putIfAbsent(f.code,f.name);
         Map<String,BigDecimal> held=new HashMap<>();
         for(JSONObject h:db.rows("holdings",scope)) { String code=Pairing.code(h.optString("stk_cd")); names.putIfAbsent(code,h.optString("stk_nm",code)); held.put(code,Numbers.parse(h.optString("rmnd_qty"))); }
-        if(names.isEmpty()) { LinearLayout c=card(content); c.addView(text("짝지을 거래가 없습니다",18,TEXT)); c.addView(text("계좌 설정에서 거래 내역을 가져오세요.",14,MUTED)); button(c,"계좌 설정",()->{tab=4;render();},true); return; }
+        if(names.isEmpty()) { LinearLayout c=card(content); c.addView(text("짝지을 거래가 없습니다",18,TEXT)); c.addView(text("계좌 설정에서 거래 내역을 가져오세요.",14,MUTED)); button(c,"계좌 설정",()->openTab(4),true); return; }
         chart(r,names);
         // 그래프에서 고른 종목만 보여 준다. 체결이 하나도 없어 그래프가 없을 때만 전체를 보여 준다.
         final String only=r.fillsOf(chartCode).isEmpty()?null:chartCode;
@@ -472,14 +480,15 @@ public class MainActivity extends Activity {
         c.addView(text("다른 키로 변경하면 기록을 분리합니다. 키를 재발급했다면 이전 기록은 백업해 두세요.",12,MUTED));
         button(c,"연결 확인 · 인증만 테스트",this::testConnection,false);
         LinearLayout sync=card(content); sync.addView(text("거래 내역 동기화",18,TEXT));
-        LinearLayout presets=new LinearLayout(this); sync.addView(presets);
-        int[] spans={1,2,3,5};
-        for(int i=0;i<spans.length;i++) { final int years=spans[i]; Button b=new Button(this); b.setText(i==0?"최근 1년":years+"년"); b.setAllCaps(false); b.setTextSize(13); b.setTextColor(TEXT); b.setBackground(shape(Color.rgb(42,57,68),12));
-            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(42),1); lp.setMargins(i==0?0:dp(4),dp(6),0,0); presets.addView(b,lp); b.setEnabled(!busy);
-            b.setOnClickListener(v->{ LocalDate today=LocalDate.now(ZoneId.of("Asia/Seoul")); to=today.format(DateTimeFormatter.BASIC_ISO_DATE); from=today.minusYears(years).plusDays(1).format(DateTimeFormatter.BASIC_ISO_DATE); persist(); render(); }); }
-        button(sync,"시작일  "+Numbers.date(from),()->pickDate(true),false); button(sync,"종료일  "+Numbers.date(to),()->pickDate(false),false);
+        sync.addView(text("조회 기간 · 오늘까지 · 바꾸면 바로 가져옵니다",13,MUTED));
+        Spinner range=new Spinner(this); range.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,PERIOD_LABELS)); range.setEnabled(!busy);
+        range.setSelection(Math.max(0,Arrays.asList(PERIODS).indexOf(period))); sync.addView(range,new LinearLayout.LayoutParams(-1,dp(48)));
+        sync.addView(text(Numbers.date(from)+" ~ "+Numbers.date(to),15,TEXT));
+        range.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            public void onItemSelected(AdapterView<?> p,View v,int pos,long id) { if(!PERIODS[pos].equals(period)) { period=PERIODS[pos]; applyPeriod(); persist(); render(); sync(); } }
+            public void onNothingSelected(AdapterView<?> p) {} });
         sync.addView(text("거래일 기준 조회 · 국내주식 KRX/NXT 거래 포함\n결제(체결 2영업일 후) 전 최근 체결도 함께 가져옵니다.\n이미 저장한 기간은 건너뛰고, 1년이 넘으면 나눠서 가져옵니다.\n보유 종목 평가는 KRX 기준입니다.",12,MUTED));
-        button(sync,"선택한 기간 가져오기",this::sync,true);
+        button(sync,"새로고침 · 최신 체결 가져오기",this::sync,true);
         button(content,"샘플 데이터로 둘러보기",this::demo,false);
         if(hasSaved && scope.equals("demo-v1")) button(content,"내 계좌 기록으로 돌아가기",()->{ try {JSONObject credentials=secrets.load();scope=Records.scope(credentials.getString("key"),credentials.getBoolean("mock"));mock=credentials.getBoolean("mock");persist();tab=0;render();} catch(Exception e){toast("저장된 키를 읽지 못했습니다.");}},false);
         button(content,"기록 백업 파일 저장",this::export,false);
@@ -522,13 +531,14 @@ public class MainActivity extends Activity {
             });
         });
     }
-    private void pickDate(boolean start) {
-        LocalDate date=LocalDate.parse(start?from:to,DateTimeFormatter.BASIC_ISO_DATE);
-        // 연·월·일 휠 방식. 달력 방식은 연도를 바꾸기 어렵다.
-        DatePickerDialog d=new DatePickerDialog(this,android.R.style.Theme_Holo_Dialog,(p,y,m,day)->{ String value=LocalDate.of(y,m+1,day).format(DateTimeFormatter.BASIC_ISO_DATE); if(start) from=value;else to=value;persist();render(); },date.getYear(),date.getMonthValue()-1,date.getDayOfMonth());
-        d.getDatePicker().setMaxDate(System.currentTimeMillis()); d.getDatePicker().setCalendarViewShown(false); d.setTitle(start?"시작일":"종료일"); d.show();
+    /** 조회 기간은 항상 오늘까지. 일 단위는 오늘 포함 N일, 연 단위는 N년 전 다음 날부터. */
+    static String[] periodRange(String period,LocalDate today) {
+        int n=Integer.parseInt(period.substring(0,period.length()-1));
+        LocalDate start=period.endsWith("y")?today.minusYears(n).plusDays(1):today.minusDays(n-1);
+        return new String[]{start.format(DateTimeFormatter.BASIC_ISO_DATE),today.format(DateTimeFormatter.BASIC_ISO_DATE)};
     }
-    private void persist() { getPreferences(0).edit().putString("scope",scope).putBoolean("mock",mock).putString("from",from).putString("to",to).apply(); }
+    private void applyPeriod() { String[] r=periodRange(period,LocalDate.now(ZoneId.of("Asia/Seoul"))); from=r[0]; to=r[1]; }
+    private void persist() { getPreferences(0).edit().putString("scope",scope).putBoolean("mock",mock).putString("period",period).apply(); }
     private void testConnection() {
         if(busy)return;
         final JSONObject credentials;
@@ -545,7 +555,7 @@ public class MainActivity extends Activity {
     }
     private void sync() {
         if(busy) return;
-        if(from.compareTo(to)>0) {toast("시작일은 종료일보다 늦을 수 없습니다.");return;}
+        applyPeriod();
         final JSONObject credentials; final String targetScope; final List<String[]> chunks;
         try { credentials=secrets.load(); if(credentials==null) {toast("먼저 인증키를 저장해 주세요.");return;} targetScope=Records.scope(credentials.getString("key"),credentials.getBoolean("mock")); }
         catch(Exception e) {toast("저장된 키를 읽지 못했습니다. 다시 입력해 주세요.");return;}
