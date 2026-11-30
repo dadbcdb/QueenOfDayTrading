@@ -219,7 +219,10 @@ public class MainActivity extends Activity {
         final String only=codes.isEmpty()?null:chartCode;
         if(codes.size()>1) {
             Spinner pick=new Spinner(this); List<String> labels=new ArrayList<>(); for(String code:codes) labels.add(names.get(code));
-            pick.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,labels)); pick.setSelection(codes.indexOf(chartCode)); card(content).addView(pick);
+            // 닫힌 상태는 글자 높이만큼만 차지하고, 펼친 목록은 누르기 쉽게 넉넉한 줄 높이를 쓴다.
+            ArrayAdapter<String> symbols=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,labels); symbols.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+            pick.setAdapter(symbols); pick.setSelection(codes.indexOf(chartCode));
+            LinearLayout pickCard=card(content); pickCard.setPadding(dp(10),dp(4),dp(10),dp(4)); pickCard.addView(pick);
             pick.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() { public void onItemSelected(AdapterView<?> p,View v,int pos,long id) { if(!codes.get(pos).equals(chartCode)) { chartCode=codes.get(pos); getPreferences(0).edit().putString("chartCode",chartCode).apply(); render(); } } public void onNothingSelected(AdapterView<?> p) {} });
         } else if(only!=null) content.addView(text(names.get(only),17,TEXT));
         // 한 화면에 다 담으면 너무 길어 그래프·남은 물량·완료된 짝으로 나눈다.
