@@ -20,7 +20,7 @@ import java.util.function.BooleanSupplier;
 @Config(sdk=28)
 public class QuoteUiTest {
     public static class QuoteActivity extends MainActivity {
-        final AtomicInteger requests=new AtomicInteger(); volatile boolean reject;volatile String lastCode;
+        final AtomicInteger requests=new AtomicInteger(); volatile boolean reject,noIntegrated;volatile String lastCode;
         @Override public void onCreate(Bundle state) {
             try {getPreferences(0).edit().clear().putString("scope",Records.scope("test",false)).commit();}
             catch(Exception e){throw new RuntimeException(e);}
@@ -29,7 +29,8 @@ public class QuoteUiTest {
         @Override JSONObject loadQuoteCredentials() throws Exception {return new JSONObject().put("key","test").put("secret","test-secret").put("mock",false);}
         @Override QuoteClient newQuoteClient() {
             return new QuoteClient(){@Override BigDecimal price(String k,String s,boolean m,String c) throws Exception {
-                lastCode=c;int n=requests.incrementAndGet();if(reject)throw new KiwoomApi.ApiException("현재가 조회 실패 (코드 3 · 상세 8001)");
+                lastCode=c;int n=requests.incrementAndGet();if(reject)throw new KiwoomApi.ApiException("현재가 조회 실패 (코드 3 · 상세 8001)",false,8001);
+                if(noIntegrated && c.endsWith("_AL"))throw new KiwoomApi.ApiException("현재가 조회 실패: 현재가가 비어 있습니다.");
                 return BigDecimal.valueOf(70000+n);
             }};
         }
@@ -65,7 +66,11 @@ public class QuoteUiTest {
             activity.reject=true;find(activity.getWindow().getDecorView(),"현재가 새로고침",false).performClick();
             await(()->find(activity.getWindow().getDecorView(),"상세 8001",true)!=null);
             assertNotNull("Last successful price must survive a failed refresh",find(activity.getWindow().getDecorView(),"현재가 70,004원",true));
-            assertEquals("Quotes are always requested from KRX","005930",activity.lastCode);
+            assertEquals("Quotes come from the integrated KRX+NXT feed","005930_AL",activity.lastCode);
+            // 통합 시세가 없는 종목은 KRX로 다시 물어 가격을 보여 준다.
+            activity.reject=false;activity.noIntegrated=true;find(activity.getWindow().getDecorView(),"현재가 새로고침",false).performClick();
+            await(()->find(activity.getWindow().getDecorView(),"· KRX\n",true)!=null);
+            assertEquals("005930",activity.lastCode);
             assertNull("The market selector was removed",find(activity.getWindow().getDecorView(),"현재가 조회 거래소",false));
         }
     }

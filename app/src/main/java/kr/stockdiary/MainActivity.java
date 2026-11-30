@@ -43,8 +43,13 @@ public class MainActivity extends Activity {
     private final Handler quoteHandler=new Handler(Looper.getMainLooper());
     private final Runnable quoteTick=()->{if(quoteVisible && visibleQuoteChart!=null)showQuote(visibleQuoteChart,visibleQuoteLine,visibleQuoteCode,true);};
     private static final long QUOTE_INTERVAL=10_000;
-    /** 현재가는 KRX 기준으로만 조회한다. 예전 버전에서 고른 NXT·통합 설정은 쓰지 않는다. */
-    private final QuoteMarket quoteMarket=QuoteMarket.KRX;
+    /**
+     * 현재가는 KRX와 NXT를 합친 통합 시세로 조회한다. KRX만 보면 장 시작 전(08:00~08:50)과 마감 후(15:30~20:00)에
+     * NXT에서 움직인 가격이 빠져 영웅문의 현재가와 어긋난다. 통합 시세가 없는 종목만 KRX로 다시 묻는다.
+     */
+    private final QuoteMarket quoteMarket=QuoteMarket.SOR;
+    /** 현재가를 실제로 받아 온 거래소 이름(요청 종목코드 → 표시 이름). */
+    private final Map<String,String> quoteFrom=new HashMap<>();
     private final ExecutorService quoteWorker=Executors.newSingleThreadExecutor();
     private final ExecutorService ipWorker=Executors.newSingleThreadExecutor();
     private String publicIp="",ipStatus="IP 확인을 눌러 조회하세요.";private boolean ipLoading;
@@ -347,7 +352,7 @@ public class MainActivity extends Activity {
         showQuote(chart,line,code,false);
     }
     private void resetQuotes() {
-        quoteGeneration++;quotes.clear();quoteAt.clear();quoteLoading.clear();quoteClient=newQuoteClient();quoteScope=scope;
+        quoteGeneration++;quotes.clear();quoteAt.clear();quoteFrom.clear();quoteLoading.clear();quoteClient=newQuoteClient();quoteScope=scope;
         quoteHandler.removeCallbacks(quoteTick);
     }
     QuoteClient newQuoteClient() { return new QuoteClient(); }
@@ -361,7 +366,7 @@ public class MainActivity extends Activity {
         BigDecimal cached=quotes.get(requestCode);Long when=quoteAt.get(requestCode);
         if(cached!=null && when!=null) {
             chart.setQuote(cached);
-            line.setText(getString(R.string.quote_live,Numbers.format(cached),Instant.ofEpochMilli(when).atZone(ZoneId.of("Asia/Seoul")).format(DateTimeFormatter.ofPattern("HH:mm:ss")),quoteMarket.label+(mock?" · 모의":""),code));
+            line.setText(getString(R.string.quote_live,Numbers.format(cached),Instant.ofEpochMilli(when).atZone(ZoneId.of("Asia/Seoul")).format(DateTimeFormatter.ofPattern("HH:mm:ss")),quoteFrom.getOrDefault(requestCode,quoteMarket.label)+(mock?" · 모의":""),code));
         } else fallbackQuote(chart,line,code);
         if(!error.isEmpty()){line.append("\n");line.append(error);}
     }
@@ -386,14 +391,20 @@ public class MainActivity extends Activity {
         quoteLoading.add(requestCode);quoteHandler.removeCallbacks(quoteTick);
         final long generation=quoteGeneration;final String selectedScope=scope;final QuoteClient client=quoteClient;
         quoteWorker.execute(()->{
-            BigDecimal price=null;String error="";
+            BigDecimal price=null;String error="",from=quoteMarket.label;
             try {price=client.price(credentials.getString("key"),credentials.getString("secret"),credentials.optBoolean("mock"),requestCode);}
+            catch(KiwoomApi.ApiException e){
+                // 통합 시세가 없는 종목은 KRX로 다시 묻는다. 인증·한도·통신 오류는 다시 물어도 같으므로 그대로 알린다.
+                if(e.temporary || (e.code>=8000 && e.code<9000))error=reason(e);
+                else try {price=client.price(credentials.getString("key"),credentials.getString("secret"),credentials.optBoolean("mock"),QuoteMarket.KRX.requestCode(code));from=QuoteMarket.KRX.label;}
+                    catch(Exception x){error=reason(x);}
+            }
             catch(Exception e){error=reason(e);}
-            final BigDecimal result=price;final String failure=error;
+            final BigDecimal result=price;final String failure=error,source=from;
             runOnUiThread(()->{
                 if(isDestroyed() || isFinishing() || generation!=quoteGeneration || !scope.equals(selectedScope))return;
                 quoteLoading.remove(requestCode);
-                if(result!=null){quotes.put(requestCode,result);quoteAt.put(requestCode,System.currentTimeMillis());}
+                if(result!=null){quotes.put(requestCode,result);quoteAt.put(requestCode,System.currentTimeMillis());quoteFrom.put(requestCode,source);}
                 if(visibleQuoteChart!=null && visibleQuoteCode.equals(code)){
                     paintQuote(visibleQuoteChart,visibleQuoteLine,code,failure);scheduleQuote(QUOTE_INTERVAL);
                 }

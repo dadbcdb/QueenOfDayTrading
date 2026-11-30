@@ -1,7 +1,7 @@
 package kr.stockdiary;
 
 enum QuoteMarket {
-    KRX("KRX", ""), NXT("NXT", "_NX"), SOR("통합(SOR)", "_AL");
+    KRX("KRX", ""), NXT("NXT", "_NX"), SOR("통합(KRX+NXT)", "_AL");
     final String label,suffix;
     QuoteMarket(String label,String suffix){this.label=label;this.suffix=suffix;}
     String requestCode(String code){return baseCode(code)+suffix;}
