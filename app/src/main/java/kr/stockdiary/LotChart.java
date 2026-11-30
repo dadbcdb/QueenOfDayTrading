@@ -91,15 +91,28 @@ final class LotChart extends View {
         int n=fills.size(); xs=new float[n]; contentWidth=0; if(n==0) return;
         float edge=dp(6),gap=dp(6),at=edge+half(fills.get(0)); xs[0]=at;
         for(int i=1;i<n;i++) { at+=half(fills.get(i-1))+gap+half(fills.get(i)); xs[i]=at; }
-        contentWidth=at+half(fills.get(n-1))+edge;
-        float width=plotWidth();
-        if(width>0 && contentWidth<width) {
-            if(n==1) xs[0]=width/2;
-            else { float span=xs[n-1]-xs[0],room=span+(width-contentWidth); for(int i=1;i<n;i++) xs[i]=xs[0]+(xs[i]-xs[0])*room/span; }
-            contentWidth=width;
-        }
+        float width=plotWidth(),span=xs[n-1]-xs[0],ends=xs[0]+half(fills.get(n-1))+edge;
+        if(n==1 || span<=0) { if(width>0) xs[0]=width/2; contentWidth=Math.max(width,ends); scroll=clamp(scroll); return; }
+        // fit: 전체가 화면에 딱 들어가는 배율. 기본 배율은 겹치지 않는 간격(1)이고, 체결이 적으면 화면을 채우는 fit이다.
+        // 줌은 기본 배율에 곱한다. 전체가 한 화면에 들어올 때까지 줄이고 4배까지 늘린다. 줄이면 표시가 겹칠 수 있다.
+        float fit=width>0?(width-ends)/span:1,base=Math.max(1,fit);
+        zoom=Math.max(Math.max(.02f,fit/base),Math.min(MAX_ZOOM,zoom));
+        float scale=base*zoom; for(int i=1;i<n;i++) xs[i]=xs[0]+(xs[i]-xs[0])*scale;
+        contentWidth=Math.max(width,ends+span*scale);
         scroll=clamp(scroll);
     }
+    private static final float MAX_ZOOM=4;
+    /** 두 손가락으로 벌리고 오므린 배율. 화면을 다시 그려도 앱을 닫기 전까지 유지한다. */
+    private static float savedZoom=1; private float zoom=savedZoom; private boolean zooming;
+    private final android.view.ScaleGestureDetector scaler=new android.view.ScaleGestureDetector(getContext(),new android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        @Override public boolean onScale(android.view.ScaleGestureDetector d) {
+            // 손가락 사이 지점이 가리키던 체결이 그 자리에 머물게 넘긴 거리를 맞춘다.
+            float focus=d.getFocusX()-left(),before=contentWidth,was=scroll;
+            zoom*=d.getScaleFactor(); place(); savedZoom=zoom;
+            if(before>0) scroll=clamp((was+focus)*contentWidth/before-focus);
+            invalidate(); return true;
+        }
+    });
     /** 기준 시점이 화면 안에 보이도록 넘긴다. */
     private void reveal() {
         if(cursor<0 || cursor>=xs.length || plotWidth()<=0) return;
@@ -175,11 +188,18 @@ final class LotChart extends View {
     @Override public boolean onTouchEvent(MotionEvent e) {
         if(fills.isEmpty()) return false;
         int slop=android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop();
+        if(e.getActionMasked()==MotionEvent.ACTION_DOWN && e.getX()>right()) return false;
+        scaler.onTouchEvent(e);
+        // 두 손가락은 줌이다. 줌을 한 번 시작하면 손을 다 뗄 때까지 넘기기·시점 고르기를 하지 않는다.
+        if(e.getPointerCount()>1 || scaler.isInProgress()) { zooming=true; dragging=false; scroller.forceFinished(true); getParent().requestDisallowInterceptTouchEvent(true); }
+        if(zooming && e.getActionMasked()!=MotionEvent.ACTION_DOWN) {
+            if(e.getActionMasked()==MotionEvent.ACTION_UP || e.getActionMasked()==MotionEvent.ACTION_CANCEL) { zooming=false; endTouch(); }
+            return true;
+        }
         if(velocity!=null) velocity.addMovement(e);
         switch(e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
-                if(e.getX()>right()) return false;
-                scroller.forceFinished(true); endTouch(); velocity=VelocityTracker.obtain(); velocity.addMovement(e);
+                zooming=false; scroller.forceFinished(true); endTouch(); velocity=VelocityTracker.obtain(); velocity.addMovement(e);
                 downX=e.getX(); downY=e.getY(); downScroll=scroll; return true;
             case MotionEvent.ACTION_MOVE:
                 float dx=Math.abs(e.getX()-downX),dy=Math.abs(e.getY()-downY);
