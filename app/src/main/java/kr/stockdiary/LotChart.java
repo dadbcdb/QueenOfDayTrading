@@ -3,11 +3,16 @@ package kr.stockdiary;
 import android.content.Context;
 import android.graphics.*;
 import android.view.MotionEvent;
+import android.view.VelocityTracker;
 import android.view.View;
+import android.widget.OverScroller;
 import java.math.BigDecimal;
 import java.util.*;
 
-/** 종목 하나의 매수(▲)·매도(▼)를 체결 순서대로 놓고 짝을 선으로 잇는다. 끌어서 기준 시점을 고른다. */
+/**
+ * 종목 하나의 매수(▲)·매도(▼)를 체결 순서대로 놓고 짝을 선으로 잇는다.
+ * 표시가 서로 겹치지 않을 만큼 간격을 두고, 화면보다 길어지면 좌우로 끌어 넘긴다. 눌러서 기준 시점을 고른다.
+ */
 final class LotChart extends View {
     interface OnCursor { void moved(Pairing.Fill at); }
     static final int BUY=Color.rgb(122,226,182), SELL=Color.rgb(255,145,145), TEXT=Color.rgb(238,244,248), MUTED=Color.rgb(161,176,189), GRID=Color.rgb(42,57,68), CURSOR=Color.rgb(255,214,102), QUOTE=Color.rgb(125,190,255);
@@ -18,16 +23,42 @@ final class LotChart extends View {
     private final Paint line=new Paint(Paint.ANTI_ALIAS_FLAG), fill=new Paint(Paint.ANTI_ALIAS_FLAG), label=new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path=new Path();
     private Pairing.Result result; private List<Pairing.Fill> fills=Collections.emptyList(); private final List<Pairing.Pair> pairs=new ArrayList<>();
+    private final Map<Pairing.Fill,Integer> index=new IdentityHashMap<>();
     private final DashPathEffect dash;
     private double low,high; private int cursor=-1; private OnCursor listener;
+    /** 체결별 가로 위치(그래프 왼쪽 끝 기준, 넘기기 전)와 전체 길이, 지금 넘긴 거리. */
+    private float[] xs=new float[0]; private float contentWidth,scroll;
+    private final OverScroller scroller; private VelocityTracker velocity;
 
-    LotChart(Context c) { super(c); density=c.getResources().getDisplayMetrics().density; label.setTextSize(11*density); dash=new DashPathEffect(new float[]{dp(5),dp(4)},0); }
+    LotChart(Context c) { super(c); density=c.getResources().getDisplayMetrics().density; label.setTextSize(11*density); dash=new DashPathEffect(new float[]{dp(5),dp(4)},0); scroller=new OverScroller(c); }
     private float dp(float n) { return n*density; }
 
-    void show(Pairing.Result r,String code,OnCursor l) {
-        result=r; listener=l; fills=r.fillsOf(code); pairs.clear();
-        for(Pairing.Pair p:r.pairs) if(p.sell.code.equals(code)) pairs.add(p);
-        range(); cursor=fills.size()-1; notifyCursor(); invalidate();
+    private String code=""; private boolean hideDone;
+    void show(Pairing.Result r,String code,OnCursor l) { result=r; listener=l; this.code=code; rebuild(null); }
+    /** 완료된 짝(다 판 매수 묶음과 그 매도)을 그래프에서 뺀다. 남은 묶음과 거기서 일부만 판 매도, 짝 없는 매도는 남긴다. */
+    void setHideDone(boolean hide) {
+        if(hide==hideDone) return;
+        hideDone=hide; if(result!=null) rebuild(cursor>=0 && cursor<fills.size()?fills.get(cursor).id:null);
+    }
+    /** 그래프에 보이는 체결 수. */
+    int count() { return fills.size(); }
+    void moveCursorTo(String id) { for(int i=0;i<fills.size();i++) if(fills.get(i).id.equals(id)) { moveCursor(i); return; } }
+    /** keepId 체결이 여전히 보이면 기준 시점을 거기 두고, 아니면 마지막 체결에 둔다. */
+    private void rebuild(String keepId) {
+        List<Pairing.Fill> all=result.fillsOf(code); fills=all; pairs.clear(); index.clear();
+        if(hideDone) {
+            Set<Pairing.Fill> open=Collections.newSetFromMap(new IdentityHashMap<>()),keep=Collections.newSetFromMap(new IdentityHashMap<>());
+            for(Pairing.Lot l:result.open) open.add(l.buy);
+            keep.addAll(open);
+            for(Pairing.Pair p:result.pairs) if(open.contains(p.buy)) keep.add(p.sell);
+            fills=new ArrayList<>();
+            for(Pairing.Fill f:all) if(keep.contains(f) || result.unmatched.containsKey(f.id)) fills.add(f);
+        }
+        for(int i=0;i<fills.size();i++) index.put(fills.get(i),i);
+        for(Pairing.Pair p:result.pairs) if(index.containsKey(p.buy) && index.containsKey(p.sell)) pairs.add(p);
+        range(); cursor=fills.size()-1;
+        if(keepId!=null) for(int i=0;i<fills.size();i++) if(fills.get(i).id.equals(keepId)) cursor=i;
+        scroller.forceFinished(true); place(); reveal(); notifyCursor(); invalidate();
     }
     /** 현재가 선을 그린다. 세로 범위에 현재가도 들어가게 다시 잡는다. */
     void setQuote(BigDecimal price) { quote=price; range(); notifyCursor(); invalidate(); }
@@ -39,37 +70,68 @@ final class LotChart extends View {
         double pad=Math.max((high-low)*.12,high*.01); low-=pad; high+=pad;
     }
     int cursorIndex() { return cursor; }
-    void moveCursor(int index) { if(fills.isEmpty()) return; index=Math.max(0,Math.min(fills.size()-1,index)); if(index!=cursor) { cursor=index; notifyCursor(); invalidate(); } }
+    void moveCursor(int index) { if(fills.isEmpty()) return; index=Math.max(0,Math.min(fills.size()-1,index)); if(index!=cursor) { cursor=index; scroller.forceFinished(true); reveal(); notifyCursor(); invalidate(); } }
     private void notifyCursor() { if(listener!=null && cursor>=0) listener.moved(fills.get(cursor)); }
 
     private float left() { return dp(10); }
     private float right() { return getWidth()-dp(62); }
     private float top() { return dp(14); }
     private float bottom() { return getHeight()-dp(26); }
-    private float x(int i) { return fills.size()<2?(left()+right())/2:left()+dp(14)+(right()-left()-dp(28))*i/(fills.size()-1); }
+    private float plotWidth() { return Math.max(0,right()-left()); }
+    private float x(int i) { return left()+xs[i]-scroll; }
     private float y(BigDecimal price) { return (float)(bottom()-(price.doubleValue()-low)/(high-low)*(bottom()-top())); }
     private float size(long qty) { return dp(5)+dp(2.2f)*(float)Math.min(5,Math.log(1+qty)); }
+    /** 표시 하나가 차지하는 가로 절반 폭: 삼각형과 수량 글자 중 넓은 쪽. */
+    private float half(Pairing.Fill f) { return Math.max(size(f.qty),label.measureText(f.qty+"")/2); }
+    private float maxScroll() { return Math.max(0,contentWidth-plotWidth()); }
+    private float clamp(float s) { return Math.max(0,Math.min(maxScroll(),s)); }
+
+    /** 이웃한 표시가 겹치지 않게 놓는다. 화면보다 짧으면 같은 비율로 벌려 폭을 채운다. */
+    private void place() {
+        int n=fills.size(); xs=new float[n]; contentWidth=0; if(n==0) return;
+        float edge=dp(6),gap=dp(6),at=edge+half(fills.get(0)); xs[0]=at;
+        for(int i=1;i<n;i++) { at+=half(fills.get(i-1))+gap+half(fills.get(i)); xs[i]=at; }
+        contentWidth=at+half(fills.get(n-1))+edge;
+        float width=plotWidth();
+        if(width>0 && contentWidth<width) {
+            if(n==1) xs[0]=width/2;
+            else { float span=xs[n-1]-xs[0],room=span+(width-contentWidth); for(int i=1;i<n;i++) xs[i]=xs[0]+(xs[i]-xs[0])*room/span; }
+            contentWidth=width;
+        }
+        scroll=clamp(scroll);
+    }
+    /** 기준 시점이 화면 안에 보이도록 넘긴다. */
+    private void reveal() {
+        if(cursor<0 || cursor>=xs.length || plotWidth()<=0) return;
+        float room=half(fills.get(cursor))+dp(10),at=xs[cursor];
+        if(at-room<scroll) scroll=at-room; else if(at+room>scroll+plotWidth()) scroll=at+room-plotWidth();
+        scroll=clamp(scroll);
+    }
 
     @Override protected void onMeasure(int w,int h) { setMeasuredDimension(MeasureSpec.getSize(w),(int)dp(300)); }
+    @Override protected void onSizeChanged(int w,int h,int ow,int oh) { super.onSizeChanged(w,h,ow,oh); place(); reveal(); }
+    @Override public void computeScroll() { if(scroller.computeScrollOffset()) { scroll=clamp(scroller.getCurrX()); postInvalidateOnAnimation(); } }
 
     @Override protected void onDraw(Canvas c) {
-        if(fills.isEmpty()) return;
+        if(fills.isEmpty() || xs.length!=fills.size()) return;
         line.setPathEffect(null); line.setStyle(Paint.Style.STROKE); label.setTextAlign(Paint.Align.LEFT);
         // 가격 눈금
         line.setColor(GRID); line.setStrokeWidth(dp(1)); label.setColor(MUTED);
         for(int i=0;i<=4;i++) { float gy=top()+(bottom()-top())*i/4; c.drawLine(left(),gy,right(),gy,line);
             c.drawText(Numbers.format(BigDecimal.valueOf(high-(high-low)*i/4).setScale(0,java.math.RoundingMode.HALF_UP)),right()+dp(6),gy+dp(4),label); }
+        // 현재가: 파란 점선과 오른쪽 눈금 자리에 가격
+        if(quote!=null) { float qy=y(quote); line.setPathEffect(dash); line.setColor(QUOTE); line.setStrokeWidth(dp(1.5f)); c.drawLine(left(),qy,right(),qy,line); line.setPathEffect(null);
+            label.setColor(QUOTE); label.setTextAlign(Paint.Align.LEFT); c.drawText(Numbers.format(quote),right()+dp(6),qy-dp(3),label); }
+        // 여기부터는 좌우로 넘어가는 내용이라 오른쪽 가격 눈금을 덮지 않게 그래프 폭 안에서만 그린다.
+        int saved=c.save(); c.clipRect(left(),0,right(),getHeight());
         // 끝까지 남은 묶음: 매수가에서 오른쪽 끝까지 점선 = 매도 기준선
         line.setPathEffect(dash); line.setStrokeWidth(dp(1.5f));
-        for(Pairing.Lot l:result.open) { if(!l.buy.code.equals(fills.get(0).code)) continue;
-            float ly=y(l.buy.price); line.setColor(withAlpha(BUY,150)); c.drawLine(x(fills.indexOf(l.buy)),ly,right(),ly,line); }
-        // 현재가: 파란 점선과 오른쪽 눈금 자리에 가격
-        if(quote!=null) { float qy=y(quote); line.setColor(QUOTE); line.setStrokeWidth(dp(1.5f)); c.drawLine(left(),qy,right(),qy,line);
-            label.setColor(QUOTE); label.setTextAlign(Paint.Align.LEFT); c.drawText(Numbers.format(quote),right()+dp(6),qy-dp(3),label); }
+        for(Pairing.Lot l:result.open) { Integer at=index.get(l.buy); if(at==null) continue;
+            float ly=y(l.buy.price); line.setColor(withAlpha(BUY,150)); c.drawLine(x(at),ly,right(),ly,line); }
         line.setPathEffect(null);
         // 짝: 매수 → 매도 실선. 수익은 밝게, 손실은 붉게.
         for(Pairing.Pair p:pairs) {
-            int bi=fills.indexOf(p.buy), si=fills.indexOf(p.sell); if(bi<0 || si<0) continue;
+            Integer bi=index.get(p.buy), si=index.get(p.sell); if(bi==null || si==null) continue;
             line.setColor(p.profit().signum()<0?withAlpha(SELL,170):withAlpha(TEXT,120)); line.setStrokeWidth(dp(1)+dp(.6f)*(float)Math.min(4,Math.log(1+p.qty)));
             c.drawLine(x(bi),y(p.buy.price),x(si),y(p.sell.price),line);
         }
@@ -84,39 +146,52 @@ final class LotChart extends View {
             String txt=(per.signum()>0?"+":"")+Numbers.format(per)+(f.price.signum()==0?"":String.format(java.util.Locale.KOREA," %+.1f%%",per.doubleValue()*100/f.price.doubleValue()));
             label.setColor(good?BUY:SELL); boolean leftSide=cx>right()-dp(90); label.setTextAlign(leftSide?Paint.Align.RIGHT:Paint.Align.LEFT);
             c.drawText(txt,cx+(leftSide?-dp(8):dp(8)),(fy+qy)/2+dp(4),label); }
-        // 체결 표시와 수량
-        for(int i=0;i<fills.size();i++) { Pairing.Fill f=fills.get(i); boolean buy=f.side.equals("매수"); float fx=x(i),fy=y(f.price),s=size(f.qty);
+        // 체결 표시와 수량. 화면 밖은 건너뛴다.
+        int first=-1,last=-1;
+        for(int i=0;i<fills.size();i++) { Pairing.Fill f=fills.get(i); boolean buy=f.side.equals("매수"); float fx=x(i),fy=y(f.price),s=size(f.qty),h=half(f);
+            if(fx+h<left() || fx-h>right()) continue;
+            if(fx>=left() && fx<=right()) { if(first<0) first=i; last=i; }
             path.reset(); if(buy) { path.moveTo(fx,fy-s); path.lineTo(fx+s,fy+s*.8f); path.lineTo(fx-s,fy+s*.8f); } else { path.moveTo(fx,fy+s); path.lineTo(fx+s,fy-s*.8f); path.lineTo(fx-s,fy-s*.8f); } path.close();
             fill.setColor(buy?BUY:SELL); fill.setAlpha(f.opening?140:255); c.drawPath(path,fill);
             label.setColor(TEXT); label.setTextAlign(Paint.Align.CENTER); c.drawText(f.qty+"",fx,buy?fy+s+dp(12):fy-s-dp(4),label);
         }
-        // 날짜: 처음·끝·기준 시점
-        label.setColor(MUTED); label.setTextAlign(Paint.Align.LEFT); c.drawText(shortDate(fills.get(0)),left(),getHeight()-dp(8),label);
-        label.setTextAlign(Paint.Align.RIGHT); c.drawText(shortDate(fills.get(fills.size()-1)),right(),getHeight()-dp(8),label);
-        if(cursor>0 && cursor<fills.size()-1) { label.setColor(CURSOR); label.setTextAlign(Paint.Align.CENTER); c.drawText(shortDate(fills.get(cursor)),x(cursor),getHeight()-dp(8),label); }
+        c.restoreToCount(saved);
+        // 날짜: 화면에 보이는 처음·끝과 기준 시점
+        if(first<0) return;
+        label.setColor(MUTED); label.setTextAlign(Paint.Align.LEFT); c.drawText(shortDate(fills.get(first)),left(),getHeight()-dp(8),label);
+        label.setTextAlign(Paint.Align.RIGHT); c.drawText(shortDate(fills.get(last)),right(),getHeight()-dp(8),label);
+        if(cursor>first && cursor<last && x(cursor)>left()+dp(48) && x(cursor)<right()-dp(48)) { label.setColor(CURSOR); label.setTextAlign(Paint.Align.CENTER); c.drawText(shortDate(fills.get(cursor)),x(cursor),getHeight()-dp(8),label); }
     }
     private static String shortDate(Pairing.Fill f) { return f.day.substring(4,6)+"."+f.day.substring(6); }
     private static int withAlpha(int color,int alpha) { return (color&0x00ffffff)|(alpha<<24); }
 
-    private float downX,downY; private boolean dragging;
+    private float downX,downY,downScroll; private boolean dragging;
     private void cursorAt(float px) { int best=0; for(int i=1;i<fills.size();i++) if(Math.abs(x(i)-px)<Math.abs(x(best)-px)) best=i; moveCursor(best); }
-    /** 오른쪽 가격 눈금은 터치를 받지 않아 화면이 스크롤된다. 그래프는 옆으로 끌면 시점을 고르고, 위아래로 끌면 화면 스크롤에 넘긴다. */
+    private void endTouch() { dragging=false; if(velocity!=null) { velocity.recycle(); velocity=null; } }
+    /**
+     * 오른쪽 가격 눈금은 터치를 받지 않아 화면이 스크롤된다. 그래프는 누르면 시점을 고르고, 옆으로 끌면 좌우로 넘긴다.
+     * 체결이 적어 넘길 것이 없으면 옆으로 끌어 시점을 고른다. 위아래로 끌면 화면 스크롤에 넘긴다.
+     */
     @Override public boolean onTouchEvent(MotionEvent e) {
         if(fills.isEmpty()) return false;
         int slop=android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop();
+        if(velocity!=null) velocity.addMovement(e);
         switch(e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 if(e.getX()>right()) return false;
-                downX=e.getX(); downY=e.getY(); dragging=false; return true;
+                scroller.forceFinished(true); endTouch(); velocity=VelocityTracker.obtain(); velocity.addMovement(e);
+                downX=e.getX(); downY=e.getY(); downScroll=scroll; return true;
             case MotionEvent.ACTION_MOVE:
                 float dx=Math.abs(e.getX()-downX),dy=Math.abs(e.getY()-downY);
                 if(!dragging && dx>slop && dx>dy) { dragging=true; getParent().requestDisallowInterceptTouchEvent(true); }
-                if(dragging) cursorAt(e.getX());
+                if(dragging) { if(maxScroll()>0) { scroll=clamp(downScroll-(e.getX()-downX)); invalidate(); } else cursorAt(e.getX()); }
                 return true;
             case MotionEvent.ACTION_UP:
                 if(!dragging) { cursorAt(e.getX()); performClick(); }
-                dragging=false; return true;
-            default: dragging=false; return true;
+                else if(maxScroll()>0 && velocity!=null) { velocity.computeCurrentVelocity(1000);
+                    scroller.fling((int)scroll,0,(int)-velocity.getXVelocity(),0,0,(int)maxScroll(),0,0); postInvalidateOnAnimation(); }
+                endTouch(); return true;
+            default: endTouch(); return true;
         }
     }
     @Override public boolean performClick() { return super.performClick(); }

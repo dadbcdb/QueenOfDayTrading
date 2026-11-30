@@ -151,8 +151,8 @@ final class DiaryDb extends SQLiteOpenHelper {
     }
     List<JSONObject> journal(String scope) throws Exception {
         List<JSONObject> entries=new ArrayList<>();
-        try(Cursor c=getReadableDatabase().rawQuery("SELECT n.id,n.note,t.raw FROM notes n LEFT JOIN trades t ON t.scope=n.scope AND t.id=n.id WHERE n.scope=? ORDER BY n.updated DESC",new String[]{scope})) {
-            while(c.moveToNext()) entries.add(new JSONObject().put("id",c.getString(0)).put("note",c.getString(1)).put("trade",c.isNull(2)?JSONObject.NULL:new JSONObject(c.getString(2))));
+        try(Cursor c=getReadableDatabase().rawQuery("SELECT n.id,n.note,t.raw,n.updated FROM notes n LEFT JOIN trades t ON t.scope=n.scope AND t.id=n.id WHERE n.scope=? ORDER BY n.updated DESC",new String[]{scope})) {
+            while(c.moveToNext()) entries.add(new JSONObject().put("id",c.getString(0)).put("note",c.getString(1)).put("updated",c.getString(3)).put("trade",c.isNull(2)?JSONObject.NULL:new JSONObject(c.getString(2))));
         }
         return entries;
     }
@@ -161,10 +161,83 @@ final class DiaryDb extends SQLiteOpenHelper {
         ContentValues v=new ContentValues(); v.put("scope",scope); v.put("id",id); v.put("note",note.trim()); v.put("updated",java.time.Instant.now().toString());
         getWritableDatabase().insertWithOnConflict("notes",null,v,SQLiteDatabase.CONFLICT_REPLACE);
     }
+    private static final String[] TABLES={"trades","profits","symbol_profits","holdings","notes","meta","pairs","opening_lots","pair_starts"};
     void clearScope(String scope) {
         SQLiteDatabase db=getWritableDatabase(); db.beginTransaction();
-        try { for(String t:new String[]{"trades","profits","symbol_profits","holdings","notes","meta","pairs","opening_lots","pair_starts"}) db.delete(t,"scope=?",new String[]{scope}); db.setTransactionSuccessful(); }
+        try { for(String t:TABLES) db.delete(t,"scope=?",new String[]{scope}); db.setTransactionSuccessful(); }
         finally { db.endTransaction(); }
+    }
+    /** 한 계좌의 기록 전체를 백업 파일 내용으로 만든다. 인증키와 토큰은 넣지 않는다. */
+    JSONObject backup(String scope) throws Exception {
+        JSONObject pairs=new JSONObject(); for(Map.Entry<String,Map<String,Long>> e:manualPairs(scope).entrySet()) pairs.put(e.getKey(),new JSONObject(e.getValue()));
+        return new JSONObject().put("format","stockdiary-v3").put("exported",java.time.Instant.now().toString())
+            .put("trades",new JSONArray(rows("trades",scope))).put("profits",new JSONArray(rows("profits",scope))).put("symbolProfits",new JSONArray(rows("symbol_profits",scope)))
+            .put("holdings",new JSONArray(rows("holdings",scope))).put("journal",new JSONArray(journal(scope)))
+            .put("manualPairs",pairs).put("openingLots",new JSONArray(openingLots(scope))).put("pairStarts",new JSONObject(pairStarts(scope))).put("meta",meta(scope));
+    }
+    private static final String BAD_BACKUP="백업 파일 내용이 올바르지 않습니다. 기존 기록은 유지됩니다.";
+    private static JSONArray list(JSONObject data,String key) { JSONArray a=data.optJSONArray(key); return a==null?new JSONArray():a; }
+    private static String backupDay(String d) { if(d==null || !d.matches("\\d{8}")) throw new IllegalArgumentException(BAD_BACKUP); Records.day(d); return d; }
+    /** 백업 파일을 쓰기 전에 전부 확인한다. 하나라도 어긋나면 IllegalArgumentException(화면에 보여도 되는 문구). */
+    static void checkBackup(JSONObject data) {
+        String format=data.optString("format");
+        if(!format.equals("stockdiary-v2") && !format.equals("stockdiary-v3")) throw new IllegalArgumentException("이 앱에서 저장한 백업 파일이 아닙니다.");
+        try {
+            Set<String> ids=new HashSet<>(); JSONArray a=list(data,"trades");
+            for(int i=0;i<a.length();i++) { JSONObject r=a.getJSONObject(i); backupDay(r.optString("trde_dt")); if(!ids.add(Records.tradeId(r))) throw new IllegalArgumentException(BAD_BACKUP); }
+            ids.clear(); a=list(data,"profits");
+            for(int i=0;i<a.length();i++) if(!ids.add(backupDay(a.getJSONObject(i).optString("dt")))) throw new IllegalArgumentException(BAD_BACKUP);
+            a=list(data,"symbolProfits"); for(int i=0;i<a.length();i++) backupDay(a.getJSONObject(i).optString("dt"));
+            a=list(data,"holdings"); for(int i=0;i<a.length();i++) a.getJSONObject(i);
+            ids.clear(); a=list(data,"journal");
+            for(int i=0;i<a.length();i++) { JSONObject e=a.getJSONObject(i); e.getString("note"); if(e.getString("id").isEmpty() || !ids.add(e.getString("id"))) throw new IllegalArgumentException(BAD_BACKUP); }
+            ids.clear(); a=list(data,"openingLots");
+            for(int i=0;i<a.length();i++) { Pairing.Fill f=Pairing.fromOpening(a.getJSONObject(i)); backupDay(f.day);
+                if(!f.id.startsWith("open:") || f.qty<=0 || f.price.signum()<=0 || !ids.add(f.id)) throw new IllegalArgumentException(BAD_BACKUP); }
+            JSONObject pairs=data.optJSONObject("manualPairs");
+            if(pairs!=null) for(Iterator<String> s=pairs.keys();s.hasNext();) { JSONObject buys=pairs.getJSONObject(s.next());
+                for(Iterator<String> b=buys.keys();b.hasNext();) if(buys.getLong(b.next())<=0) throw new IllegalArgumentException(BAD_BACKUP); }
+            JSONObject starts=data.optJSONObject("pairStarts");
+            if(starts!=null) for(Iterator<String> k=starts.keys();k.hasNext();) starts.getString(k.next());
+            JSONObject meta=data.optJSONObject("meta");
+            if(meta!=null) { meta.getLong("synced"); JSONArray done=meta.optJSONArray("covered");
+                if(done==null) { backupDay(meta.getString("from")); backupDay(meta.getString("to")); }
+                else for(int i=0;i<done.length();i++) { backupDay(done.getJSONArray(i).getString(0)); backupDay(done.getJSONArray(i).getString(1)); } }
+        } catch(NumberFormatException e) { throw new IllegalArgumentException(BAD_BACKUP);
+        } catch(IllegalArgumentException e) { throw e;
+        } catch(Exception e) { throw new IllegalArgumentException(BAD_BACKUP); }
+    }
+    /** scope의 기록을 백업 파일 내용으로 통째로 바꾼다. 확인을 모두 통과한 뒤 트랜잭션 한 번으로 쓰므로 실패하면 기존 기록이 남는다. */
+    void restore(String scope,JSONObject data) throws Exception {
+        checkBackup(data);
+        SQLiteDatabase db=getWritableDatabase(); db.beginTransaction();
+        try {
+            for(String t:TABLES) db.delete(t,"scope=?",new String[]{scope});
+            JSONArray a=list(data,"trades");
+            for(int i=0;i<a.length();i++) { JSONObject r=a.getJSONObject(i); ContentValues v=new ContentValues(); v.put("scope",scope); v.put("id",Records.tradeId(r)); v.put("day",r.getString("trde_dt")); v.put("raw",r.toString()); db.insertOrThrow("trades",null,v); }
+            a=list(data,"profits");
+            for(int i=0;i<a.length();i++) { JSONObject r=a.getJSONObject(i); ContentValues v=new ContentValues(); v.put("scope",scope); v.put("day",r.getString("dt")); v.put("raw",r.toString()); db.insertOrThrow("profits",null,v); }
+            a=list(data,"symbolProfits");
+            for(int i=0;i<a.length();i++) { JSONObject r=a.getJSONObject(i); ContentValues v=new ContentValues(); v.put("scope",scope); v.put("day",r.getString("dt")); v.put("idx",i); v.put("raw",r.toString()); db.insertOrThrow("symbol_profits",null,v); }
+            a=list(data,"holdings");
+            for(int i=0;i<a.length();i++) { ContentValues v=new ContentValues(); v.put("scope",scope); v.put("idx",i); v.put("raw",a.getJSONObject(i).toString()); db.insertOrThrow("holdings",null,v); }
+            // 일지는 최근에 고친 순서로 저장돼 있다. 예전 백업에는 수정 시각이 없어 그 순서만 지킨다.
+            a=list(data,"journal"); long now=java.time.Instant.now().getEpochSecond();
+            for(int i=0;i<a.length();i++) { JSONObject e=a.getJSONObject(i); String note=e.getString("note").trim(); if(note.isEmpty()) continue;
+                String updated=e.optString("updated"); if(updated.isEmpty()) updated=java.time.Instant.ofEpochSecond(now-i).toString();
+                ContentValues v=new ContentValues(); v.put("scope",scope); v.put("id",e.getString("id")); v.put("note",note); v.put("updated",updated); db.insertOrThrow("notes",null,v); }
+            a=list(data,"openingLots");
+            for(int i=0;i<a.length();i++) { JSONObject r=a.getJSONObject(i); ContentValues v=new ContentValues(); v.put("scope",scope); v.put("id",r.getString("id")); v.put("raw",r.toString()); db.insertOrThrow("opening_lots",null,v); }
+            JSONObject pairs=data.optJSONObject("manualPairs");
+            if(pairs!=null) for(Iterator<String> s=pairs.keys();s.hasNext();) { String sell=s.next(); JSONObject buys=pairs.getJSONObject(sell);
+                for(Iterator<String> b=buys.keys();b.hasNext();) { String buy=b.next(); ContentValues v=new ContentValues(); v.put("scope",scope); v.put("sell_id",sell); v.put("buy_id",buy); v.put("qty",buys.getLong(buy)); db.insertOrThrow("pairs",null,v); } }
+            JSONObject starts=data.optJSONObject("pairStarts");
+            if(starts!=null) for(Iterator<String> k=starts.keys();k.hasNext();) { String code=k.next(); ContentValues v=new ContentValues(); v.put("scope",scope); v.put("code",code); v.put("fill_id",starts.getString(code)); db.insertOrThrow("pair_starts",null,v); }
+            // 요약 화면은 meta가 있어야 기록을 보여 준다. 없는 백업은 확정 저장 기간 없이 만든다.
+            JSONObject meta=data.optJSONObject("meta"); if(meta==null) meta=new JSONObject().put("synced",System.currentTimeMillis()).put("covered",new JSONArray());
+            ContentValues v=new ContentValues(); v.put("scope",scope); v.put("raw",meta.toString()); db.insertOrThrow("meta",null,v);
+            db.setTransactionSuccessful();
+        } finally { db.endTransaction(); }
     }
     Map<String,Map<String,Long>> manualPairs(String scope) {
         Map<String,Map<String,Long>> out=new LinkedHashMap<>();

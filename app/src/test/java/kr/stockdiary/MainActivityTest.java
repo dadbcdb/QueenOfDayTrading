@@ -58,9 +58,14 @@ public class MainActivityTest {
             View root=activity.getWindow().getDecorView(); assertNotNull(find(root,"단타의 여왕"));
             assertNotNull(find(root,"나의 투자 기록"));find(root,"샘플로 둘러보기").performClick();root=activity.getWindow().getDecorView();
             assertNotNull(find(root,"14,000원"));assertNotNull(find(root,"종목별 실현 손익"));assertNotNull(find(root,"19,350원"));find(root,"매매 짝").performClick();root=activity.getWindow().getDecorView();
-            assertNotNull(find(root,"70,000원 × 5주    2026.09.30"));assertNotNull(find(root,"68,000 → 71,000 × 3주   +9,000원"));assertNull("다른 종목의 짝은 숨긴다",find(root,"200,000 → 195,000 × 1주   -5,000원"));
+            // 매매 짝은 그래프·남은 물량·완료된 짝 세 화면으로 나뉜다. 샘플에서는 실제 계좌를 조회하는 버튼이 없다.
+            assertNull(find(root,"최신 거래 가져오기"));assertNull("그래프 화면에는 남은 물량 목록이 없다",find(root,"70,000원 × 5주    2026.09.30"));
             assertNotNull(find(root,"남은 1묶음 5주\n70,000원 × 5주"));
             find(root,"◀ 이전 체결").performClick();assertNotNull(find(root,"남은 2묶음 8주\n70,000원 × 5주\n68,000원 × 3주"));
+            find(root,"남은 물량").performClick();root=activity.getWindow().getDecorView();
+            assertNotNull(find(root,"70,000원 × 5주    2026.09.30"));assertNotNull(find(root,"기초 물량 추가"));assertNull(find(root,"◀ 이전 체결"));
+            find(root,"완료된 짝").performClick();root=activity.getWindow().getDecorView();
+            assertNotNull(find(root,"68,000 → 71,000 × 3주   +9,000원"));assertNull("다른 종목의 짝은 숨긴다",find(root,"200,000 → 195,000 × 1주   -5,000원"));
             find(root,"거래 내역").performClick();root=activity.getWindow().getDecorView();assertNotNull(find(root,"매수  ·  삼성전자"));
             find(root,"매매일지").performClick();root=activity.getWindow().getDecorView();assertNotNull(find(root,"삼성전자 · 2026.10.06"));
             find(root,"계좌 설정").performClick();root=activity.getWindow().getDecorView();assertNotNull(find(root,"새로고침 · 최신 체결 가져오기"));

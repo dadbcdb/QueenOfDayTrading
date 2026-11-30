@@ -26,8 +26,13 @@ public class MainActivity extends Activity {
     private static final String[] PERIOD_LABELS={"오늘","최근 3일","최근 7일","최근 15일","최근 30일","최근 1년","최근 2년","최근 3년","최근 5년"};
     private String scope="unlinked",period="30d",from,to;
     private int tab=0; private boolean busy=false; private boolean mock=false;
+    /** 매매 짝 그래프에서 완료된 짝을 숨길지. */
+    private boolean hideDone;
+    /** 매매 짝 탭 안의 화면: 0 그래프, 1 남은 물량, 2 완료된 짝. */
+    private int lotView;
     private KiwoomApi activeApi; private final ExecutorService worker=Executors.newSingleThreadExecutor();
-    private String notice="",step="",exportData,chartCode="",cursorFill="";
+    private static final String SYNCING="키움에서 내역을 가져오는 중…";
+    private String notice="",step="",busyTitle=SYNCING,exportData,chartCode="",cursorFill="";
     /** 현재가 캐시(종목코드 → 가격·조회 시각). 토큰은 메모리에만 둔다. */
     private final Map<String,BigDecimal> quotes=new HashMap<>(); private final Map<String,Long> quoteAt=new HashMap<>();
     private final Set<String> quoteLoading=new HashSet<>();
@@ -38,7 +43,8 @@ public class MainActivity extends Activity {
     private final Handler quoteHandler=new Handler(Looper.getMainLooper());
     private final Runnable quoteTick=()->{if(quoteVisible && visibleQuoteChart!=null)showQuote(visibleQuoteChart,visibleQuoteLine,visibleQuoteCode,true);};
     private static final long QUOTE_INTERVAL=10_000;
-    private QuoteMarket quoteMarket=QuoteMarket.KRX;
+    /** 현재가는 KRX 기준으로만 조회한다. 예전 버전에서 고른 NXT·통합 설정은 쓰지 않는다. */
+    private final QuoteMarket quoteMarket=QuoteMarket.KRX;
     private final ExecutorService quoteWorker=Executors.newSingleThreadExecutor();
     private final ExecutorService ipWorker=Executors.newSingleThreadExecutor();
     private String publicIp="",ipStatus="IP 확인을 눌러 조회하세요.";private boolean ipLoading;
@@ -50,8 +56,8 @@ public class MainActivity extends Activity {
         scope=getPreferences(0).getString("scope","unlinked"); mock=getPreferences(0).getBoolean("mock",false);
         // 기간만 저장하고 날짜는 열 때마다 오늘 기준으로 다시 계산한다.
         period=getPreferences(0).getString("period",period); if(!Arrays.asList(PERIODS).contains(period)) period="30d"; applyPeriod();
-        chartCode=getPreferences(0).getString("chartCode","");
-        quoteMarket=QuoteMarket.saved(getPreferences(0).getString("quoteMarket","KRX"));
+        chartCode=getPreferences(0).getString("chartCode",""); hideDone=getPreferences(0).getBoolean("hideDone",false);
+        lotView=Math.max(0,Math.min(2,getPreferences(0).getInt("lotView",0)));
         if(state!=null) { tab=state.getInt("tab",0); chartCode=state.getString("chartCode",chartCode); cursorFill=state.getString("cursorFill",""); }
         if(state==null) splash(); else render();
     }
@@ -118,7 +124,7 @@ public class MainActivity extends Activity {
         }
         root.addView(header);
         ScrollView scroll=new ScrollView(this); scroll.setFillViewport(true); content=column(); content.setPadding(dp(22),dp(8),dp(22),dp(20)); scroll.addView(content); root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        if(busy) { ProgressBar progress=new ProgressBar(this); content.addView(progress,new LinearLayout.LayoutParams(-1,dp(36))); content.addView(text("키움에서 내역을 가져오는 중…",14,GREEN)); if(!step.isEmpty()) content.addView(text(step,13,MUTED)); }
+        if(busy) { ProgressBar progress=new ProgressBar(this); content.addView(progress,new LinearLayout.LayoutParams(-1,dp(36))); content.addView(text(busyTitle,14,GREEN)); if(!step.isEmpty()) content.addView(text(step,13,MUTED)); }
         if(!notice.isEmpty()) content.addView(text(notice,13,GREEN));
         try { switch(tab) { case 0: overview(); break; case 1: lots(); break; case 2: trades(); break; case 3: journal(); break; default: settings(); } }
         catch(Exception e) { content.addView(text("저장된 데이터를 읽지 못했습니다. 앱을 다시 실행해 주세요.",14,RED)); }
@@ -198,17 +204,31 @@ public class MainActivity extends Activity {
     private int profitColor(BigDecimal n) { return n.signum()<0?RED:GREEN; }
     private String signed(BigDecimal n) { return (n.signum()>0?"+":"")+Numbers.format(n)+"원"; }
     private void lots() throws Exception {
-        content.addView(heading("매매 짝")); content.addView(text("떨어질 때 산 묶음을 산 값보다 오를 때 팝니다. 매도는 매도가보다 싸게 산 최근 매수부터 자동으로 짝짓습니다(LIFO).",13,MUTED));
+        content.addView(heading("매매 짝"));
+        // 가져온 뒤에도 이 화면에 머문다. 샘플에서는 실제 계좌를 조회하지 않는다.
+        if(!scope.equals("demo-v1")) button(content,"최신 거래 가져오기",()->sync(1),true);
         Pairing.Result r=db.pairing(scope);
         for(String issue:r.issues) content.addView(text(issue,12,RED));
         Map<String,String> names=new LinkedHashMap<>(); for(Pairing.Fill f:r.fills) names.putIfAbsent(f.code,f.name);
         Map<String,BigDecimal> held=new HashMap<>();
         for(JSONObject h:db.rows("holdings",scope)) { String code=Pairing.code(h.optString("stk_cd")); names.putIfAbsent(code,h.optString("stk_nm",code)); held.put(code,Numbers.parse(h.optString("rmnd_qty"))); }
         if(names.isEmpty()) { LinearLayout c=card(content); c.addView(text("짝지을 거래가 없습니다",18,TEXT)); c.addView(text("계좌 설정에서 거래 내역을 가져오세요.",14,MUTED)); button(c,"계좌 설정",()->openTab(4),true); return; }
-        chart(r,names);
-        // 그래프에서 고른 종목만 보여 준다. 체결이 하나도 없어 그래프가 없을 때만 전체를 보여 준다.
-        final String only=r.fillsOf(chartCode).isEmpty()?null:chartCode;
-        content.addView(text("남은 물량"+(only==null?"":" · "+names.get(only))+" · 이 값보다 오르면 매도",18,TEXT));
+        // 종목은 세 화면이 함께 쓴다. 체결이 있는 종목 중에서 고르고, 체결이 하나도 없을 때만 전체를 보여 준다.
+        List<String> codes=new ArrayList<>(); for(String code:names.keySet()) if(!r.fillsOf(code).isEmpty()) codes.add(code);
+        if(!codes.isEmpty() && !codes.contains(chartCode)) chartCode=codes.get(0);
+        final String only=codes.isEmpty()?null:chartCode;
+        if(codes.size()>1) {
+            Spinner pick=new Spinner(this); List<String> labels=new ArrayList<>(); for(String code:codes) labels.add(names.get(code));
+            pick.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,labels)); pick.setSelection(codes.indexOf(chartCode)); card(content).addView(pick);
+            pick.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() { public void onItemSelected(AdapterView<?> p,View v,int pos,long id) { if(!codes.get(pos).equals(chartCode)) { chartCode=codes.get(pos); getPreferences(0).edit().putString("chartCode",chartCode).apply(); render(); } } public void onNothingSelected(AdapterView<?> p) {} });
+        } else if(only!=null) content.addView(text(names.get(only),17,TEXT));
+        // 한 화면에 다 담으면 너무 길어 그래프·남은 물량·완료된 짝으로 나눈다.
+        String[] views={"그래프","남은 물량","완료된 짝"}; LinearLayout pickView=new LinearLayout(this); content.addView(pickView);
+        for(int i=0;i<views.length;i++) { final int next=i; Button b=new Button(this); b.setText(views[i]); b.setAllCaps(false); b.setTextSize(14); b.setTextColor(i==lotView?BG:TEXT); b.setBackground(shape(i==lotView?GREEN:Color.rgb(42,57,68),12));
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(44),1); lp.setMargins(i==0?0:dp(5),dp(4),0,dp(8)); pickView.addView(b,lp);
+            b.setOnClickListener(v->{ if(next!=lotView) { lotView=next; getPreferences(0).edit().putInt("lotView",next).apply(); render(); } }); }
+        if(lotView==0) { if(only==null) content.addView(text("그래프로 볼 체결이 없습니다.",13,MUTED)); else chart(r); return; }
+        if(lotView==2) { donePairs(r,only); return; }
         for(Map.Entry<String,String> s:names.entrySet()) {
             if(only!=null && !s.getKey().equals(only)) continue;
             List<Pairing.Lot> open=new ArrayList<>(); long remaining=0;
@@ -226,7 +246,10 @@ public class MainActivity extends Activity {
             if(orphan>0) c.addView(text("매수 기록이 없는 매도 "+Numbers.format(BigDecimal.valueOf(orphan))+"주",12,RED));
         }
         button(content,"기초 물량 추가",()->addOpeningLot(names,r),false);
-        content.addView(text("완료된 짝"+(only==null?"":" · "+names.get(only)),18,TEXT)); content.addView(text("매도를 눌러 짝지을 매수를 직접 고를 수 있습니다. 손익은 수수료·세금 제외.",12,MUTED));
+    }
+    /** 완료된 짝 화면. only가 null이면 모든 종목. */
+    private void donePairs(Pairing.Result r,String only) {
+        content.addView(text("매도를 눌러 짝지을 매수를 직접 고를 수 있습니다. 손익은 수수료·세금 제외.",12,MUTED));
         Map<String,List<Pairing.Pair>> bySell=new LinkedHashMap<>(); BigDecimal total=BigDecimal.ZERO;
         for(int i=r.fills.size()-1;i>=0;i--) { Pairing.Fill f=r.fills.get(i); if(f.side.equals("매도") && (only==null || f.code.equals(only))) bySell.put(f.id,r.pairsOf(f.id)); }
         for(Map.Entry<String,List<Pairing.Pair>> e:bySell.entrySet()) {
@@ -240,26 +263,12 @@ public class MainActivity extends Activity {
         if(bySell.isEmpty()) content.addView(text("아직 매도 기록이 없습니다.",13,MUTED));
         else content.addView(text("짝 손익 합계  "+signed(total),16,profitColor(total)));
     }
-    private void chart(Pairing.Result r,Map<String,String> names) {
-        List<String> codes=new ArrayList<>(); for(String code:names.keySet()) if(!r.fillsOf(code).isEmpty()) codes.add(code);
-        if(codes.isEmpty()) return;
-        if(!codes.contains(chartCode)) chartCode=codes.get(0);
+    /** chartCode 종목의 그래프 화면. 종목은 lots()가 고른다. */
+    private void chart(Pairing.Result r) {
         LinearLayout c=card(content);
-        if(codes.size()>1) {
-            Spinner pick=new Spinner(this); List<String> labels=new ArrayList<>(); for(String code:codes) labels.add(names.get(code));
-            pick.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,labels)); pick.setSelection(codes.indexOf(chartCode)); c.addView(pick);
-            pick.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() { public void onItemSelected(AdapterView<?> p,View v,int pos,long id) { if(!codes.get(pos).equals(chartCode)) { chartCode=codes.get(pos); getPreferences(0).edit().putString("chartCode",chartCode).apply(); render(); } } public void onNothingSelected(AdapterView<?> p) {} });
-        } else c.addView(text(names.get(chartCode),17,TEXT));
-        c.addView(text("▲ 매수  ▼ 매도  숫자는 수량 · 실선은 짝 · 점선은 남은 묶음. 그래프를 끌어 시점을 고르세요.",11,MUTED));
-        c.addView(text("현재가 조회 거래소",13,MUTED));
-        Spinner marketPick=new Spinner(this);String[] markets={"KRX","NXT","통합(SOR)"};
-        marketPick.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,markets));marketPick.setSelection(quoteMarket.ordinal());c.addView(marketPick);
-        marketPick.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){public void onItemSelected(AdapterView<?> p,View v,int pos,long id){
-            QuoteMarket chosen=QuoteMarket.values()[pos];if(chosen!=quoteMarket){quoteMarket=chosen;getPreferences(0).edit().putString("quoteMarket",chosen.name()).apply();resetQuotes();render();}
-        }public void onNothingSelected(AdapterView<?> p){}});
-        c.addView(text("영웅문과 같은 거래소를 선택한 뒤 새로고침해 비교하세요. 현재가는 10초 주기 조회입니다.",11,MUTED));
         TextView quoteLine=text("",13,LotChart.QUOTE); c.addView(quoteLine);
-        LotChart chart=new LotChart(this); c.addView(chart,new LinearLayout.LayoutParams(-1,-2));
+        Switch hide=new Switch(this); hide.setText("완료된 짝 숨기기"); hide.setTextColor(TEXT); hide.setChecked(hideDone); c.addView(hide);
+        LotChart chart=new LotChart(this); chart.setHideDone(hideDone); c.addView(chart,new LinearLayout.LayoutParams(-1,-2));
         showQuote(chart,quoteLine,chartCode);
         final String refreshCode=chartCode;
         button(c,"현재가 새로고침",()->showQuote(chart,quoteLine,refreshCode,true),false);
@@ -294,7 +303,11 @@ public class MainActivity extends Activity {
             detail.setText(partners.length()==0?"이 체결은 아직 짝이 없습니다.":partners);
         });
         // 화면을 돌리거나 다시 그려도 고른 체결에 커서를 둔다.
-        List<Pairing.Fill> shown=r.fillsOf(code); for(int i=0;i<shown.size();i++) if(shown.get(i).id.equals(keep)) chart.moveCursor(i);
+        chart.moveCursorTo(keep);
+        // 완료된 짝을 숨겨 그래프가 비면 아래 설명도 비운다.
+        Runnable whenEmpty=()->{ if(chart.count()>0) return; selected[0]=null; at.setText("완료된 짝을 숨겨 그래프에 표시할 체결이 없습니다."); now.setText(""); held.setText(""); detail.setText(""); };
+        whenEmpty.run();
+        hide.setOnCheckedChangeListener((b,on)->{ hideDone=on; getPreferences(0).edit().putBoolean("hideDone",on).apply(); chart.setHideDone(on); whenEmpty.run(); });
     }
     /**
      * 수수료율·세금률. 저장된 결제 거래의 실제 수수료/거래금액, 매도 세금/매도금액으로 추정한다.
@@ -386,7 +399,6 @@ public class MainActivity extends Activity {
     }
     private void fallbackQuote(LotChart chart,TextView line,String code) {
         chart.setQuote(null);
-        if(quoteMarket!=QuoteMarket.KRX){line.setText(getString(R.string.quote_unavailable,quoteMarket.label,code));return;}
         try { for(JSONObject h:db.rows("holdings",scope)) if(Pairing.code(h.optString("stk_cd")).equals(code)) {
                 BigDecimal p=Numbers.parse(h.optString("cur_prc")).abs(); if(p.signum()==0) break;
                 JSONObject meta=db.meta(scope);String saved=meta==null?"확인 시각 없음":Instant.ofEpochMilli(meta.getLong("synced")).atZone(ZoneId.of("Asia/Seoul")).format(DateTimeFormatter.ofPattern("MM.dd HH:mm"));
@@ -492,6 +504,7 @@ public class MainActivity extends Activity {
         button(content,"샘플 데이터로 둘러보기",this::demo,false);
         if(hasSaved && scope.equals("demo-v1")) button(content,"내 계좌 기록으로 돌아가기",()->{ try {JSONObject credentials=secrets.load();scope=Records.scope(credentials.getString("key"),credentials.getBoolean("mock"));mock=credentials.getBoolean("mock");persist();tab=0;render();} catch(Exception e){toast("저장된 키를 읽지 못했습니다.");}},false);
         button(content,"기록 백업 파일 저장",this::export,false);
+        button(content,"백업 파일에서 복원",this::pickBackup,false);
         button(content,"현재 계좌의 저장 기록 삭제",()->new AlertDialog.Builder(this).setTitle("저장 기록 삭제").setMessage("현재 선택한 계좌의 거래·손익·일지를 이 기기에서 삭제합니다. 먼저 백업 파일을 저장해 주세요.").setNegativeButton("취소",null).setPositiveButton("삭제",(d,w)->{db.clearScope(scope);notice="저장 기록을 삭제했습니다.";render();}).show(),false);
         if(hasSaved) button(content,"인증키 삭제",()->new AlertDialog.Builder(this).setTitle("연결 해제").setMessage("저장된 인증키를 삭제합니다. 거래 기록과 일지는 기기에 남습니다.").setNegativeButton("취소",null).setPositiveButton("삭제",(d,w)->{notice=secrets.clear()?"인증키를 삭제했습니다.":"인증키 삭제를 완료하지 못했습니다.";resetQuotes();render();}).show(),false);
     }
@@ -553,7 +566,9 @@ public class MainActivity extends Activity {
             final String result=message;runOnUiThread(()->{if(isDestroyed()||isFinishing())return;busy=false;activeApi=null;notice=result;render();});
         });
     }
-    private void sync() {
+    private void sync() { sync(0); }
+    /** doneTab: 가져오기에 성공한 뒤 보여 줄 탭. */
+    private void sync(int doneTab) {
         if(busy) return;
         applyPeriod();
         final JSONObject credentials; final String targetScope; final List<String[]> chunks;
@@ -598,7 +613,7 @@ public class MainActivity extends Activity {
             catch(KiwoomApi.ApiException e) {result=e.getMessage();}
             catch(Exception e) {result="동기화하지 못했습니다. 인터넷·인증키·등록 IP를 확인해 주세요. 기존 기록은 유지됩니다.";}
             final String message=result; final boolean ok=done>0;
-            runOnUiThread(()->{ if(isDestroyed() || isFinishing()) return;busy=false;step="";activeApi=null;if(ok){scope=targetScope;mock=credentials.optBoolean("mock");persist();tab=0;}notice=message;render(); });
+            runOnUiThread(()->{ if(isDestroyed() || isFinishing()) return;busy=false;step="";activeApi=null;if(ok){scope=targetScope;mock=credentials.optBoolean("mock");persist();tab=doneTab;}notice=message;render(); });
         });
     }
     /** 화면과 로그에 남겨도 되는 실패 사유. 서버 원문이나 응답 값은 넣지 않는다. */
@@ -628,9 +643,7 @@ public class MainActivity extends Activity {
         } catch(Exception e) {toast("샘플을 불러오지 못했습니다.");}
     }
     private void export() {
-        try { JSONObject pairs=new JSONObject(); for(Map.Entry<String,Map<String,Long>> e:db.manualPairs(scope).entrySet()) pairs.put(e.getKey(),new JSONObject(e.getValue()));
-            JSONObject data=new JSONObject().put("format","stockdiary-v2").put("manualPairs",pairs).put("openingLots",new JSONArray(db.openingLots(scope))).put("exported",Instant.now().toString()).put("trades",new JSONArray(db.rows("trades",scope))).put("profits",new JSONArray(db.rows("profits",scope))).put("symbolProfits",new JSONArray(db.rows("symbol_profits",scope))).put("holdings",new JSONArray(db.rows("holdings",scope))).put("journal",new JSONArray(db.journal(scope))).put("meta",db.meta(scope));
-            exportData=data.toString(2);Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/json").putExtra(Intent.EXTRA_TITLE,"stock-diary-"+LocalDate.now()+".json");startActivityForResult(i,101);
+        try { exportData=db.backup(scope).toString(2);Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/json").putExtra(Intent.EXTRA_TITLE,"stock-diary-"+LocalDate.now()+".json");startActivityForResult(i,101);
         } catch(Exception e) {toast("백업 파일을 준비하지 못했습니다.");}
     }
     @Override protected void onActivityResult(int request,int result,Intent data) {
@@ -640,6 +653,49 @@ public class MainActivity extends Activity {
             catch(Exception e){toast("백업 파일을 저장하지 못했습니다.");}
         }
         exportData=null;
+        if(request==102 && result==RESULT_OK && data!=null && data.getData()!=null) readBackup(data.getData());
+    }
+    /** 복원은 연결한 계좌의 저장 공간에만 한다. 샘플이나 연결 전 상태에 넣으면 키를 저장할 때 기록이 따라오지 않는다. */
+    private void pickBackup() {
+        if(busy) return;
+        if(scope.equals("unlinked") || scope.equals("demo-v1")) { toast("먼저 인증키를 저장해 계좌를 연결해 주세요."); return; }
+        try { startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),102); }
+        catch(ActivityNotFoundException e) { toast("파일을 고를 앱을 찾지 못했습니다."); }
+    }
+    private void readBackup(android.net.Uri uri) {
+        if(busy) return;
+        final String target=scope; busy=true; busyTitle="백업 파일을 읽는 중…"; notice=""; render();
+        worker.execute(()->{
+            JSONObject parsed=null; String error="";
+            try(InputStream in=getContentResolver().openInputStream(uri)) {
+                if(in==null) throw new IOException();
+                ByteArrayOutputStream bytes=new ByteArrayOutputStream(); byte[] buffer=new byte[8192]; int read;
+                while((read=in.read(buffer))!=-1) { bytes.write(buffer,0,read); if(bytes.size()>64_000_000) throw new IllegalArgumentException("백업 파일이 너무 큽니다."); }
+                parsed=new JSONObject(bytes.toString("UTF-8")); DiaryDb.checkBackup(parsed);
+            } catch(IllegalArgumentException e) { error=e.getMessage();
+            } catch(Exception e) { error="백업 파일을 읽지 못했습니다. 이 앱에서 저장한 JSON 파일인지 확인해 주세요."; }
+            final JSONObject backup=parsed; final String failure=error;
+            runOnUiThread(()->{ if(isDestroyed() || isFinishing()) return; busy=false; busyTitle=SYNCING; notice=failure; render(); if(failure.isEmpty()) confirmRestore(target,backup); });
+        });
+    }
+    private static int count(JSONObject backup,String key) { JSONArray a=backup.optJSONArray(key); return a==null?0:a.length(); }
+    private void confirmRestore(String target,JSONObject backup) {
+        String saved=""; try { saved="\n백업 저장 시각 "+Instant.parse(backup.optString("exported")).atZone(ZoneId.of("Asia/Seoul")).format(DateTimeFormatter.ofPattern("yyyy.MM.dd HH:mm")); } catch(Exception ignored) {}
+        new AlertDialog.Builder(this).setTitle("백업에서 복원")
+            .setMessage("거래 "+count(backup,"trades")+"건 · 일지 "+count(backup,"journal")+"개 · 기초 물량 "+count(backup,"openingLots")+"개"+saved+"\n\n현재 계좌에 저장된 거래·손익·일지·매매 짝을 모두 지우고 이 백업 내용으로 바꿉니다. 되돌릴 수 없습니다.")
+            .setNegativeButton("취소",null).setPositiveButton("복원",(d,w)->restoreBackup(target,backup)).show();
+    }
+    private void restoreBackup(String target,JSONObject backup) {
+        if(busy || !scope.equals(target)) return;
+        busy=true; busyTitle="백업을 복원하는 중…"; notice=""; render();
+        worker.execute(()->{
+            String message; boolean done=false;
+            try { db.restore(target,backup); done=true; message="백업을 복원했습니다 · 거래 "+count(backup,"trades")+"건 · 일지 "+count(backup,"journal")+"개"; }
+            catch(IllegalArgumentException e) { message=e.getMessage(); }
+            catch(Exception e) { message="복원하지 못했습니다. 기존 기록은 유지됩니다."; }
+            final String result=message; final boolean ok=done;
+            runOnUiThread(()->{ if(isDestroyed() || isFinishing()) return; busy=false; busyTitle=SYNCING; if(ok) tab=0; notice=result; render(); });
+        });
     }
     private void toast(String s) {Toast.makeText(this,s,Toast.LENGTH_LONG).show();}
 }

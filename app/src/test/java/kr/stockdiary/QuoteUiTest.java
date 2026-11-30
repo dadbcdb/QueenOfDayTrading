@@ -44,11 +44,6 @@ public class QuoteUiTest {
         while(!check.getAsBoolean() && System.nanoTime()<until){ShadowLooper.idleMainLooper();Thread.sleep(10);}
         ShadowLooper.idleMainLooper();assertTrue("Quote worker did not update the screen",check.getAsBoolean());
     }
-    private android.widget.Spinner spinner(View root) {
-        if(root instanceof android.widget.Spinner)return (android.widget.Spinner)root;
-        if(root instanceof ViewGroup)for(int i=0;i<((ViewGroup)root).getChildCount();i++){android.widget.Spinner s=spinner(((ViewGroup)root).getChildAt(i));if(s!=null)return s;}
-        return null;
-    }
     @Test public void priceRefreshesWhileVisibleStopsInBackgroundAndShowsFailures() throws Exception {
         RuntimeEnvironment.getApplication().deleteDatabase("diary.db");
         try(DiaryDb db=new DiaryDb(RuntimeEnvironment.getApplication())) {
@@ -70,10 +65,8 @@ public class QuoteUiTest {
             activity.reject=true;find(activity.getWindow().getDecorView(),"현재가 새로고침",false).performClick();
             await(()->find(activity.getWindow().getDecorView(),"상세 8001",true)!=null);
             assertNotNull("Last successful price must survive a failed refresh",find(activity.getWindow().getDecorView(),"현재가 70,004원",true));
-            activity.reject=false;spinner(activity.getWindow().getDecorView()).setSelection(1);ShadowLooper.idleMainLooper();
-            await(()->find(activity.getWindow().getDecorView(),"현재가 70,006원 · NXT",true)!=null);
-            assertEquals("005930_NX",activity.lastCode);
-            assertNull("KRX cached quote must not be used for NXT",find(activity.getWindow().getDecorView(),"현재가 70,004원",true));
+            assertEquals("Quotes are always requested from KRX","005930",activity.lastCode);
+            assertNull("The market selector was removed",find(activity.getWindow().getDecorView(),"현재가 조회 거래소",false));
         }
     }
 }

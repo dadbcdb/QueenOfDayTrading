@@ -16,6 +16,4 @@ enum QuoteMarket {
         String value=raw==null?"":raw.trim();
         String suffix=value.endsWith("_NX")?"_NX":value.endsWith("_AL")?"_AL":"";
         return baseCode(value)+suffix;
-    }
-    static QuoteMarket saved(String name){try{return valueOf(name);}catch(Exception e){return KRX;}}
-}
+    }}

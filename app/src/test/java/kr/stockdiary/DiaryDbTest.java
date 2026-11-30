@@ -113,6 +113,35 @@ public class DiaryDbTest {
         java.util.List<String[]> gaps=new java.util.ArrayList<>(); gaps.add(new String[]{"20240101","20261013"});
         assertEquals("20251014-20261013 20241014-20251013 20240101-20241013",ranges(Records.chunks(gaps)));
     }
+    @Test public void backupRestoresIntoAnotherScopeAndBadFilesChangeNothing() throws Exception {
+        JSONObject sell=new JSONObject().put("trde_dt","20261002").put("trde_no","000000001").put("stk_cd","A005930").put("stk_nm","삼성전자").put("io_tp_nm","매도").put("trde_qty_jwa_cnt","2").put("trde_unit","70,000");
+        JSONObject profit=new JSONObject().put("dt","20261002").put("tdy_sel_pl","10000").put("tdy_trde_cmsn","10").put("tdy_trde_tax","280");
+        db.snapshot("real","20261001","20261009",new KiwoomApi.Snapshot(new JSONArray().put(sell),new JSONArray().put(profit),new JSONArray().put(new JSONObject().put("stk_cd","A005930")),new JSONObject()),"20261008");
+        String lot=db.addOpeningLot("real","005930","삼성전자","20260901","65000",2);
+        db.setPairs("real","20261002:000000001",Collections.singletonMap(lot,2L));
+        db.setPairStart("real","005930","20261002:000000001");
+        db.note("real","20261002:000000001","목표가 매도");
+        JSONObject backup=new JSONObject(db.backup("real").toString());
+        // 복원할 계좌에 있던 기록은 모두 백업 내용으로 바뀐다.
+        db.snapshot("other","20261001","20261009",snapshot("20261006","000000009","10"));db.note("other","20261006:000000009","지워질 일지");
+        db.restore("other",backup);
+        assertEquals(1,db.rows("trades","other").size());assertEquals("000000001",db.rows("trades","other").get(0).getString("trde_no"));
+        assertEquals(1,db.rows("profits","other").size());assertEquals(1,db.rows("holdings","other").size());assertEquals(0,db.rows("symbol_profits","other").size());
+        assertEquals(1,db.journal("other").size());assertEquals("목표가 매도",db.note("other","20261002:000000001"));
+        Pairing.Result r=db.pairing("other");
+        assertEquals(1,r.pairs.size());assertTrue(r.pairs.get(0).manual);assertEquals(lot,r.pairs.get(0).buy.id);
+        assertEquals("20261002:000000001",db.pairStarts("other").get("005930"));
+        assertEquals("20261001-20261008",ranges(db.covered("other")));
+        assertEquals(db.backup("real").getJSONArray("journal").getJSONObject(0).getString("updated"),db.backup("other").getJSONArray("journal").getJSONObject(0).getString("updated"));
+        // 잘못된 파일은 아무것도 바꾸지 않는다.
+        JSONObject broken=new JSONObject(backup.toString());broken.getJSONArray("trades").put(new JSONObject().put("trde_dt","2026").put("trde_no","5"));
+        try {db.restore("other",broken);fail("Broken backup accepted");}catch(IllegalArgumentException expected){}
+        try {db.restore("other",new JSONObject().put("format","something-else"));fail("Foreign file accepted");}catch(IllegalArgumentException expected){}
+        assertEquals(1,db.rows("trades","other").size());assertEquals("목표가 매도",db.note("other","20261002:000000001"));
+        // 예전(v2) 백업에는 짝 시작점과 일지 수정 시각이 없다.
+        JSONObject old=new JSONObject(backup.toString()).put("format","stockdiary-v2");old.remove("pairStarts");old.getJSONArray("journal").getJSONObject(0).remove("updated");
+        db.restore("other",old);assertTrue(db.pairStarts("other").isEmpty());assertEquals("목표가 매도",db.note("other","20261002:000000001"));
+    }
     @Test public void brokerRemovedTradeStillHasAnAccessibleJournal() throws Exception {
         db.snapshot("real","20261001","20261009",snapshot("20261002","000000001","10"));db.note("real","20261002:000000001","복기 기록");
         db.snapshot("real","20261001","20261009",new KiwoomApi.Snapshot(new JSONArray(),new JSONArray(),new JSONArray(),new JSONObject()));
