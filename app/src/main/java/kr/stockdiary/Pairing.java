@@ -4,7 +4,7 @@ import org.json.JSONObject;
 import java.math.BigDecimal;
 import java.util.*;
 
-/** 매수 묶음(lot) 단위로 매도를 짝짓는다. 수동 지정 우선, 나머지는 매도가보다 싸게 산 최근 매수부터(LIFO). */
+/** 매수 묶음(lot) 단위로 매도를 짝짓는다. 수동 지정 우선, 나머지는 가격과 상관없이 가장 최근에 산 묶음부터(LIFO). */
 public final class Pairing {
     private Pairing() {}
 
@@ -90,16 +90,12 @@ public final class Pairing {
         for(Fill sell:result.fills) {
             if(!sell.side.equals("매도")) continue;
             long need=left.get(sell.id);
-            for(int pass=0;pass<2 && need>0;pass++) {
-                for(int i=result.fills.indexOf(sell)-1;i>=0 && need>0;i--) {
-                    Fill buy=result.fills.get(i);
-                    if(!buy.side.equals("매수") || !buy.code.equals(sell.code) || left.get(buy.id)==0) continue;
-                    // 첫 번째: 매도가보다 싸게 산 묶음만. 두 번째: 손절 매도라면 최근 매수부터.
-                    if(pass==0 && buy.price.compareTo(sell.price)>=0) continue;
-                    long qty=Math.min(need,left.get(buy.id));
-                    left.put(buy.id,left.get(buy.id)-qty); need-=qty;
-                    result.pairs.add(new Pair(buy,sell,qty,false));
-                }
+            for(int i=result.fills.indexOf(sell)-1;i>=0 && need>0;i--) {
+                Fill buy=result.fills.get(i);
+                if(!buy.side.equals("매수") || !buy.code.equals(sell.code) || left.get(buy.id)==0) continue;
+                long qty=Math.min(need,left.get(buy.id));
+                left.put(buy.id,left.get(buy.id)-qty); need-=qty;
+                result.pairs.add(new Pair(buy,sell,qty,false));
             }
             left.put(sell.id,need);
             if(need>0) result.unmatched.put(sell.id,need);

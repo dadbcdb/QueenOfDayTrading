@@ -14,17 +14,17 @@ public class PairingTest {
         for(Pairing.Pair p:r.pairs) out.append(p.buy.id).append(">").append(p.sell.id).append(":").append(p.qty).append(p.manual?"m":"").append(" ");
         return out.toString().trim();
     }
-    @Test public void sellsMatchMostRecentCheaperLotFirst() {
+    @Test public void sellsMatchMostRecentLotFirstWhateverItsPrice() {
         List<Pairing.Fill> fills=Arrays.asList(
             fill("b1","20261001",1,"매수","70000",10),
             fill("b2","20261002",2,"매수","68000",3),
-            fill("b3","20261003",3,"매수","66000",2),
+            fill("b3","20261003",3,"매수","71000",2),
             fill("s1","20261004",4,"매도","69000",4));
         Pairing.Result r=Pairing.run(fills,Collections.emptyMap());
-        // 69,000 매도 → 70,000 묶음은 제외, 66,000(2주) → 68,000(2주) 순.
+        // 69,000 매도 → 더 비싸게 샀어도 가장 최근 71,000(2주)부터, 다음 68,000(2주).
         assertEquals("b3>s1:2 b2>s1:2",describe(r));
         assertEquals(2,r.open.size());
-        assertEquals(new BigDecimal("8000"),r.pairs.get(0).profit().add(r.pairs.get(1).profit()));
+        assertEquals(new BigDecimal("-2000"),r.pairs.get(0).profit().add(r.pairs.get(1).profit()));
     }
     @Test public void heldAtShowsLotsBeforeLaterSellsCloseThem() {
         List<Pairing.Fill> fills=Arrays.asList(
@@ -40,7 +40,7 @@ public class PairingTest {
         assertEquals(1,end.size());assertEquals("b1",end.get(0).buy.id);
         assertEquals(10,r.heldAt(fills.get(0)).get(0).remaining);
     }
-    @Test public void stopLossFallsBackToPlainLifo() {
+    @Test public void stopLossAlsoUsesMostRecentLot() {
         Pairing.Result r=Pairing.run(Arrays.asList(
             fill("b1","20261001",1,"매수","70000",1),
             fill("b2","20261002",2,"매수","72000",1),
@@ -65,7 +65,7 @@ public class PairingTest {
         Map<String,Map<String,Long>> manual=new HashMap<>();
         manual.put("s1",new LinkedHashMap<>(Collections.singletonMap("b1",4L)));
         Pairing.Result r=Pairing.run(fills,manual);
-        // s1: 수동 b1 4주 + 자동 1주(최근 b2). s2: 69,000보다 싼 b2 남은 2주, 부족분 1주는 손절 LIFO로 b1.
+        // s1: 수동 b1 4주 + 자동 1주(최근 b2). s2: 최근 b2 남은 2주, 부족분 1주는 b1.
         assertEquals("b1>s1:4m b2>s1:1 b2>s2:2 b1>s2:1",describe(r));
         assertEquals(5,r.open.get(0).remaining);
     }
