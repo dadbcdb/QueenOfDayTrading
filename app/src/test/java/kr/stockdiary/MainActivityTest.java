@@ -22,6 +22,12 @@ public class MainActivityTest {
         if(root instanceof ViewGroup) {ViewGroup group=(ViewGroup)root;for(int i=0;i<group.getChildCount();i++){android.widget.Spinner s=periodSpinner(group.getChildAt(i));if(s!=null)return s;}}
         return null;
     }
+    @Test public void backKeepsTheAppAliveInTheBackground() {
+        try(ActivityController<MainActivity> controller=Robolectric.buildActivity(MainActivity.class).setup()) {
+            controller.get().onBackPressed();
+            assertFalse(controller.get().isFinishing());
+        }
+    }
     @Test public void periodRangesAlwaysEndToday() {
         java.time.LocalDate today=java.time.LocalDate.of(2026,10,20);
         assertArrayEquals(new String[]{"20261020","20261020"},MainActivity.periodRange("1d",today));

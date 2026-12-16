@@ -2,8 +2,9 @@ $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $projectRoot
 if (-not $env:JAVA_HOME) {
-    $bundledJdk = 'C:\Program Files\Android\openjdk\jdk-21.0.8'
-    if (Test-Path -LiteralPath $bundledJdk) { $env:JAVA_HOME = $bundledJdk }
+    # JDK가 업데이트되면 폴더 이름의 버전이 바뀌므로 가장 최근 것을 고른다.
+    $bundledJdk = Get-ChildItem -Path 'C:\Program Files\Android\openjdk' -Directory -Filter 'jdk-*' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1
+    if ($bundledJdk) { $env:JAVA_HOME = $bundledJdk.FullName }
 }
 if (-not (Test-Path -LiteralPath 'local.properties')) {
     $sdkPath = Join-Path $projectRoot '.tools/android-sdk'

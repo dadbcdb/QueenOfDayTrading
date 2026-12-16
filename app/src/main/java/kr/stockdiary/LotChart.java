@@ -35,7 +35,7 @@ final class LotChart extends View {
 
     private String code=""; private boolean hideDone;
     void show(Pairing.Result r,String code,OnCursor l) { result=r; listener=l; this.code=code; rebuild(null); }
-    /** 완료된 짝(다 판 매수 묶음과 그 매도)을 그래프에서 뺀다. 남은 묶음과 거기서 일부만 판 매도, 짝 없는 매도는 남긴다. */
+    /** 이미 판 것은 모두 그래프에서 빼고 아직 들고 있는 매수 묶음만 남긴다. 일부만 판 묶음의 매도와 짝 없는 매도도 뺀다. */
     void setHideDone(boolean hide) {
         if(hide==hideDone) return;
         hideDone=hide; if(result!=null) rebuild(cursor>=0 && cursor<fills.size()?fills.get(cursor).id:null);
@@ -45,14 +45,12 @@ final class LotChart extends View {
     void moveCursorTo(String id) { for(int i=0;i<fills.size();i++) if(fills.get(i).id.equals(id)) { moveCursor(i); return; } }
     /** keepId 체결이 여전히 보이면 기준 시점을 거기 두고, 아니면 마지막 체결에 둔다. */
     private void rebuild(String keepId) {
-        List<Pairing.Fill> all=result.fillsOf(code); fills=all; pairs.clear(); index.clear();
+        List<Pairing.Fill> all=result.fillsOf(code); fills=all; pairs.clear(); index.clear(); remaining.clear();
         if(hideDone) {
-            Set<Pairing.Fill> open=Collections.newSetFromMap(new IdentityHashMap<>()),keep=Collections.newSetFromMap(new IdentityHashMap<>());
-            for(Pairing.Lot l:result.open) open.add(l.buy);
-            keep.addAll(open);
-            for(Pairing.Pair p:result.pairs) if(open.contains(p.buy)) keep.add(p.sell);
+            Set<Pairing.Fill> open=Collections.newSetFromMap(new IdentityHashMap<>());
+            for(Pairing.Lot l:result.open) { open.add(l.buy); remaining.put(l.buy,l.remaining); }
             fills=new ArrayList<>();
-            for(Pairing.Fill f:all) if(keep.contains(f) || result.unmatched.containsKey(f.id)) fills.add(f);
+            for(Pairing.Fill f:all) if(open.contains(f)) fills.add(f);
         }
         for(int i=0;i<fills.size();i++) index.put(fills.get(i),i);
         for(Pairing.Pair p:result.pairs) if(index.containsKey(p.buy) && index.containsKey(p.sell)) pairs.add(p);
@@ -82,7 +80,10 @@ final class LotChart extends View {
     private float y(BigDecimal price) { return (float)(bottom()-(price.doubleValue()-low)/(high-low)*(bottom()-top())); }
     private float size(long qty) { return dp(5)+dp(2.2f)*(float)Math.min(5,Math.log(1+qty)); }
     /** 표시 하나가 차지하는 가로 절반 폭: 삼각형과 수량 글자 중 넓은 쪽. */
-    private float half(Pairing.Fill f) { return Math.max(size(f.qty),label.measureText(f.qty+"")/2); }
+    /** 표시할 수량. 완료된 짝을 숨겼을 때는 산 수량이 아니라 아직 남은 수량이다. */
+    private long shown(Pairing.Fill f) { Long r=remaining.get(f); return r==null?f.qty:r; }
+    private final Map<Pairing.Fill,Long> remaining=new IdentityHashMap<>();
+    private float half(Pairing.Fill f) { return Math.max(size(shown(f)),label.measureText(shown(f)+"")/2); }
     private float maxScroll() { return Math.max(0,contentWidth-plotWidth()); }
     private float clamp(float s) { return Math.max(0,Math.min(maxScroll(),s)); }
 
@@ -161,12 +162,12 @@ final class LotChart extends View {
             c.drawText(txt,cx+(leftSide?-dp(8):dp(8)),(fy+qy)/2+dp(4),label); }
         // 체결 표시와 수량. 화면 밖은 건너뛴다.
         int first=-1,last=-1;
-        for(int i=0;i<fills.size();i++) { Pairing.Fill f=fills.get(i); boolean buy=f.side.equals("매수"); float fx=x(i),fy=y(f.price),s=size(f.qty),h=half(f);
+        for(int i=0;i<fills.size();i++) { Pairing.Fill f=fills.get(i); boolean buy=f.side.equals("매수"); float fx=x(i),fy=y(f.price),s=size(shown(f)),h=half(f);
             if(fx+h<left() || fx-h>right()) continue;
             if(fx>=left() && fx<=right()) { if(first<0) first=i; last=i; }
             path.reset(); if(buy) { path.moveTo(fx,fy-s); path.lineTo(fx+s,fy+s*.8f); path.lineTo(fx-s,fy+s*.8f); } else { path.moveTo(fx,fy+s); path.lineTo(fx+s,fy-s*.8f); path.lineTo(fx-s,fy-s*.8f); } path.close();
             fill.setColor(buy?BUY:SELL); fill.setAlpha(f.opening?140:255); c.drawPath(path,fill);
-            label.setColor(TEXT); label.setTextAlign(Paint.Align.CENTER); c.drawText(f.qty+"",fx,buy?fy+s+dp(12):fy-s-dp(4),label);
+            label.setColor(TEXT); label.setTextAlign(Paint.Align.CENTER); c.drawText(shown(f)+"",fx,buy?fy+s+dp(12):fy-s-dp(4),label);
         }
         c.restoreToCount(saved);
         // 날짜: 화면에 보이는 처음·끝과 기준 시점

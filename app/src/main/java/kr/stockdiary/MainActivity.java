@@ -80,6 +80,8 @@ public class MainActivity extends Activity {
         tab=next; render();
     }
     @Override protected void onSaveInstanceState(Bundle b) { super.onSaveInstanceState(b); b.putInt("tab",tab); b.putString("chartCode",chartCode); b.putString("cursorFill",cursorFill); }
+    /** 뒤로가기는 앱을 끝내지 않고 홈 버튼처럼 뒤로 보낸다. 화면과 진행 중인 가져오기가 그대로 남는다. */
+    @SuppressWarnings("deprecation") @Override public void onBackPressed() { moveTaskToBack(true); }
     @Override protected void onResume() { super.onResume();quoteVisible=true;if(visibleQuoteChart!=null)quoteHandler.post(quoteTick); }
     @Override protected void onPause() { quoteVisible=false;quoteHandler.removeCallbacks(quoteTick);super.onPause(); }
     @Override protected void onDestroy() { quoteHandler.removeCallbacks(quoteTick); if(activeApi!=null) activeApi.cancel(); worker.execute(db::close); worker.shutdown(); quoteWorker.shutdownNow();ipWorker.shutdownNow(); super.onDestroy(); }
