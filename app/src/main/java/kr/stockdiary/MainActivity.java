@@ -28,6 +28,8 @@ public class MainActivity extends Activity {
     private int tab=0; private boolean busy=false; private boolean mock=false;
     /** 매매 짝 그래프에서 완료된 짝을 숨길지. */
     private boolean hideDone;
+    /** 매매 짝의 종목 목록에 물량이 남지 않은 종목도 넣을지. 기본은 뺀다. */
+    private boolean showSold;
     /** 매매 짝 탭 안의 화면: 0 그래프, 1 남은 물량, 2 완료된 짝. */
     private int lotView;
     private KiwoomApi activeApi; private final ExecutorService worker=Executors.newSingleThreadExecutor();
@@ -61,7 +63,7 @@ public class MainActivity extends Activity {
         scope=getPreferences(0).getString("scope","unlinked"); mock=getPreferences(0).getBoolean("mock",false);
         // 기간만 저장하고 날짜는 열 때마다 오늘 기준으로 다시 계산한다.
         period=getPreferences(0).getString("period",period); if(!Arrays.asList(PERIODS).contains(period)) period="30d"; applyPeriod();
-        chartCode=getPreferences(0).getString("chartCode",""); hideDone=getPreferences(0).getBoolean("hideDone",false);
+        chartCode=getPreferences(0).getString("chartCode",""); hideDone=getPreferences(0).getBoolean("hideDone",false); showSold=getPreferences(0).getBoolean("showSold",false);
         lotView=Math.max(0,Math.min(2,getPreferences(0).getInt("lotView",0)));
         if(state!=null) { tab=state.getInt("tab",0); chartCode=state.getString("chartCode",chartCode); cursorFill=state.getString("cursorFill",""); }
         if(state==null) splash(); else render();
@@ -221,17 +223,27 @@ public class MainActivity extends Activity {
         for(JSONObject h:db.rows("holdings",scope)) { String code=Pairing.code(h.optString("stk_cd")); names.putIfAbsent(code,h.optString("stk_nm",code)); held.put(code,Numbers.parse(h.optString("rmnd_qty"))); }
         if(names.isEmpty()) { LinearLayout c=card(content); c.addView(text("짝지을 거래가 없습니다",18,TEXT)); c.addView(text("계좌 설정에서 거래 내역을 가져오세요.",14,MUTED)); button(c,"계좌 설정",()->openTab(4),true); return; }
         // 종목은 세 화면이 함께 쓴다. 체결이 있는 종목 중에서 고르고, 체결이 하나도 없을 때만 전체를 보여 준다.
-        List<String> codes=new ArrayList<>(); for(String code:names.keySet()) if(!r.fillsOf(code).isEmpty()) codes.add(code);
+        List<String> traded=new ArrayList<>(),holding=new ArrayList<>(); Set<String> openCodes=new HashSet<>(); for(Pairing.Lot l:r.open) openCodes.add(l.buy.code);
+        for(String code:names.keySet()) if(!r.fillsOf(code).isEmpty()) { traded.add(code); BigDecimal q=held.get(code); if(openCodes.contains(code) || (q!=null && q.signum()>0)) holding.add(code); }
+        // 기본은 물량이 남은 종목만 고르게 한다. 다 판 종목뿐이면 가릴 것이 없으므로 전부 보여 준다.
+        final boolean canHide=!holding.isEmpty() && holding.size()<traded.size();
+        final List<String> codes=canHide && !showSold?holding:traded;
         if(!codes.isEmpty() && !codes.contains(chartCode)) chartCode=codes.get(0);
         final String only=codes.isEmpty()?null:chartCode;
+        LinearLayout pickCard=null; if(codes.size()>1 || canHide) { pickCard=card(content); pickCard.setOrientation(LinearLayout.HORIZONTAL); pickCard.setGravity(Gravity.CENTER_VERTICAL); pickCard.setPadding(dp(10),dp(4),dp(10),dp(4)); }
         if(codes.size()>1) {
             Spinner pick=new Spinner(this); List<String> labels=new ArrayList<>(); for(String code:codes) labels.add(names.get(code));
             // 닫힌 상태는 글자 높이만큼만 차지하고, 펼친 목록은 누르기 쉽게 넉넉한 줄 높이를 쓴다.
             ArrayAdapter<String> symbols=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,labels); symbols.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
             pick.setAdapter(symbols); pick.setSelection(codes.indexOf(chartCode));
-            LinearLayout pickCard=card(content); pickCard.setPadding(dp(10),dp(4),dp(10),dp(4)); pickCard.addView(pick);
+            pickCard.addView(pick,new LinearLayout.LayoutParams(0,-2,4));
             pick.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() { public void onItemSelected(AdapterView<?> p,View v,int pos,long id) { if(!codes.get(pos).equals(chartCode)) { chartCode=codes.get(pos); getPreferences(0).edit().putString("chartCode",chartCode).apply(); render(); } } public void onNothingSelected(AdapterView<?> p) {} });
-        } else if(only!=null) content.addView(text(names.get(only),17,TEXT));
+        } else if(only!=null) { if(pickCard==null) content.addView(text(names.get(only),17,TEXT)); else pickCard.addView(text(names.get(only),17,TEXT),new LinearLayout.LayoutParams(0,-2,4)); }
+        // 종목 목록 옆(4:1)에 둔다. 켜면 다 판 종목도 목록에 넣는다.
+        if(canHide) { Button all=new Button(this); all.setText("전체"); all.setAllCaps(false); all.setTextSize(13); all.setPadding(0,0,0,0); all.setTextColor(showSold?BG:TEXT); all.setBackground(shape(showSold?GREEN:Color.rgb(42,57,68),10));
+            all.setContentDescription(showSold?"다 판 종목 숨기기":"다 판 종목도 보기");
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(36),1); lp.setMargins(dp(6),0,0,0); pickCard.addView(all,lp);
+            all.setOnClickListener(v->{ showSold=!showSold; getPreferences(0).edit().putBoolean("showSold",showSold).apply(); render(); }); }
         // 한 화면에 다 담으면 너무 길어 그래프·남은 물량·완료된 짝으로 나눈다.
         String[] views={"그래프","남은 물량","완료된 짝"}; LinearLayout pickView=new LinearLayout(this); content.addView(pickView);
         for(int i=0;i<views.length;i++) { final int next=i; Button b=new Button(this); b.setText(views[i]); b.setAllCaps(false); b.setTextSize(14); b.setTextColor(i==lotView?BG:TEXT); b.setBackground(shape(i==lotView?GREEN:Color.rgb(42,57,68),12));
